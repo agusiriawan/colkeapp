@@ -42,7 +42,7 @@ fn run_cli_check() {
     let adb = AdbClient::detect_default(settings.custom_adb_path.as_deref());
     let uad_db = load_cached_uad_database();
 
-    println!("ColkeApp v1.0 Diagnostic Check");
+    println!("ColkeApp v{} Diagnostic Check", network::APP_VERSION);
     println!("ADB binary : {}", adb.binary);
     println!("UAD-ng DB  : {} cached packages", uad_db.len());
     match adb.check_version() {

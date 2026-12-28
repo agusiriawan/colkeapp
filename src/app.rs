@@ -6,15 +6,16 @@ use crate::history::{
 use crate::i18n::{Language, tr};
 use crate::models::{
     ActionResultRecord, AdbDeviceSummary, AppSettings, CompletionSummary, DebloatAction,
-    DeviceInfo, HistoryStore, KnownPackageMeta, PackageEntry, Preset,
+    DeviceInfo, HistoryStore, KnownPackageMeta, PackageEntry, Preset, UpdateCheckInfo,
 };
 use crate::network::{
-    download_official_platform_tools, load_cached_uad_database, sync_uad_database,
+    APP_VERSION, check_latest_github_release, download_official_platform_tools,
+    load_cached_uad_database, sync_uad_database,
 };
 use crate::presets::{builtin_presets, import_preset_from_file, resolve_preset_matches};
 use crate::ui::{
-    ThemeColors, apply_pro_theme, badge, brand_emblem, compat_colors, device_view, history_view,
-    kpi_card, packages_view, presets_view, primary_button, status_dot, wizard_bar,
+    ThemeColors, about_view, apply_pro_theme, badge, brand_emblem, compat_colors, device_view,
+    history_view, kpi_card, packages_view, presets_view, primary_button, status_dot, wizard_bar,
 };
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, ProgressBar, RichText, ScrollArea, Stroke};
@@ -30,6 +31,14 @@ pub enum ActiveTab {
     Presets,
     Packages,
     History,
+    About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AboutSubTab {
+    AboutAndCredits,
+    SupportedDevices,
+    Changelog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +97,7 @@ enum WorkerEvent {
     HotplugCheckResult(Vec<AdbDeviceSummary>),
     AdbDownloadDone(Result<String, String>),
     UadSyncDone(Result<(HashMap<String, KnownPackageMeta>, usize), String>),
+    UpdateCheckDone(Result<UpdateCheckInfo, String>),
     WirelessResult(Result<String, String>),
     ActionFinished {
         serial: String,
@@ -139,6 +149,11 @@ pub struct ColkeApp {
 
     pub history: HistoryStore,
     pub selected_history_serial: Option<String>,
+
+    // About & Info tab state
+    pub about_subtab: AboutSubTab,
+    pub supported_search_query: String,
+    pub update_check_status: Option<Result<UpdateCheckInfo, String>>,
 
     pub pending_modal: Option<PendingActionModal>,
     pub completion_summary: Option<CompletionSummary>,
@@ -196,6 +211,9 @@ impl ColkeApp {
             new_preset_name: String::new(),
             history,
             selected_history_serial: None,
+            about_subtab: AboutSubTab::AboutAndCredits,
+            supported_search_query: String::new(),
+            update_check_status: None,
             pending_modal: None,
             completion_summary: None,
             toast: None,
@@ -215,7 +233,9 @@ impl ColkeApp {
                 "Loaded cached UAD-ng community database ({n} packages)."
             ));
         }
-        app.log("ColkeApp v1.0 ready. Scanning connected Android devices...");
+        app.log(format!(
+            "ColkeApp v{APP_VERSION} ready. Scanning connected Android devices..."
+        ));
         app.trigger_full_refresh();
         app
     }
@@ -355,6 +375,29 @@ impl ColkeApp {
             ));
             let res = sync_uad_database().map(|(_, count)| (load_cached_uad_database(), count));
             let _ = tx.send(WorkerEvent::UadSyncDone(res));
+        });
+    }
+
+    pub fn trigger_check_updates(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let lang = self.settings.language;
+        self.busy_message = Some(
+            tr(
+                lang,
+                "Mengecek rilis terbaru di GitHub...",
+                "Checking latest release on GitHub...",
+            )
+            .into(),
+        );
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(
+                "Checking GitHub Releases API for latest ColkeApp version...".into(),
+            ));
+            let res = check_latest_github_release();
+            let _ = tx.send(WorkerEvent::UpdateCheckDone(res));
         });
     }
 
@@ -699,6 +742,28 @@ impl ColkeApp {
                             self.toast = Some((e, c.red));
                         }
                     }
+                }
+                WorkerEvent::UpdateCheckDone(res) => {
+                    self.busy_message = None;
+                    match &res {
+                        Ok(info) if info.is_newer => {
+                            self.log(format!("Update available: {}", info.latest_tag));
+                            self.toast = Some((
+                                format!("Update ColkeApp {} tersedia di GitHub!", info.latest_tag),
+                                c.amber,
+                            ));
+                        }
+                        Ok(info) => {
+                            self.log(format!(
+                                "ColkeApp is up to date ({}).",
+                                info.current_version
+                            ));
+                        }
+                        Err(e) => {
+                            self.log(format!("Update check failed: {e}"));
+                        }
+                    }
+                    self.update_check_status = Some(res);
                 }
                 WorkerEvent::WirelessResult(res) => {
                     self.busy_message = None;
@@ -1311,7 +1376,7 @@ impl eframe::App for ColkeApp {
                     brand_emblem(ui, &c, 26.0);
                     ui.add_space(2.0);
                     ui.label(RichText::new("ColkeApp").size(16.5).strong().color(c.text));
-                    badge(ui, "v1.0", c.accent, c.blue_bg);
+                    badge(ui, &format!("v{APP_VERSION}"), c.accent, c.blue_bg);
 
                     ui.separator();
 
@@ -1538,6 +1603,19 @@ impl eframe::App for ColkeApp {
                     },
                 );
 
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                nav_item(
+                    ui,
+                    &c,
+                    &mut self.active_tab,
+                    ActiveTab::About,
+                    tr(lang, "About & Info", "About & Info"),
+                    Some((format!("v{APP_VERSION}"), c.accent)),
+                );
+
                 // Anchored bottom status card
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     Frame::new()
@@ -1634,6 +1712,7 @@ impl eframe::App for ColkeApp {
                     ActiveTab::Presets => presets_view::render(self, ui),
                     ActiveTab::Packages => packages_view::render(self, ui),
                     ActiveTab::History => history_view::render(self, ui),
+                    ActiveTab::About => about_view::render(self, ui),
                 }
             });
 

@@ -1,6 +1,16 @@
 # Changelog
 
-All notable changes to **ColkeApp** will be documented in this file.
+All notable changes to **ColkeApp** are documented in this file.
+
+## [1.1.0] - 2026-12-28
+
+### Added
+- **About & Info Tab (`src/ui/about_view.rs`)** with 3 clean sub-tabs directly inside the desktop app:
+  - **About & Credits**: App branding (*Colke-Lepaskan*), author info (`Agus Iriawan / @agusiriawan`), MIT license, GitHub links, privacy/safety guarantees, and full open-source acknowledgements (Rust, `eframe`/`egui`, UAD-ng, Google Platform-Tools, `ureq`/`rustls`/`zip`).
+  - **Supported Devices**: Interactive searchable brand & ROM compatibility matrix (Xiaomi/HyperOS, Infinix/Tecno/Itel Transsion, Samsung One UI, Oppo/Realme ColorOS, Vivo Funtouch OS, Pixel/Stock, Motorola/Nothing, ASUS/Sony/Honor) with Android API requirements and transparent bootloop-lock lists.
+  - **In-App Changelog (*What's New*)**: Built-in release history timeline visible to users without leaving the app.
+- **Check for Updates (`Check Updates`)**: Queries GitHub Releases API (`releases/latest`) to notify users whenever a newer ColkeApp release is available.
+- Added [SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md) and linked Supported Devices, Changelog, Credits, and Emergency Recovery FAQ in [README.md](README.md).
 
 ## [1.0.0] - 2026-12-28
 

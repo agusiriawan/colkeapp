@@ -1,10 +1,13 @@
 use crate::history::{history_dir, uad_cache_path};
-use crate::models::{KnownPackageMeta, PackageCategory, SafetyTier};
+use crate::models::{KnownPackageMeta, PackageCategory, SafetyTier, UpdateCheckInfo};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Component, Path, PathBuf};
 
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/agusiriawan/colkeapp/releases/latest";
 pub const UAD_LISTS_URL: &str = "https://raw.githubusercontent.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/main/resources/assets/uad_lists.json";
 
 /// Installs the pure-Rust `ring` crypto provider once for `ureq` HTTPS requests
@@ -241,9 +244,71 @@ fn uad_entry_to_meta(pkg: &str, entry: &serde_json::Value) -> Option<KnownPackag
     })
 }
 
+/// Checks GitHub Releases API for a newer version of ColkeApp.
+pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
+    init_tls();
+    let json_text: String = ureq::get(GITHUB_LATEST_RELEASE_API)
+        .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("Gagal mengecek update GitHub: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("Gagal membaca respons GitHub Releases: {e}"))?;
+
+    let val: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|e| format!("JSON release tidak valid: {e}"))?;
+    let latest_tag = val
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("v1.0.0")
+        .to_string();
+    let release_url = val
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/agusiriawan/colkeapp/releases")
+        .to_string();
+
+    let is_newer = is_semver_newer(APP_VERSION, &latest_tag);
+    Ok(UpdateCheckInfo {
+        current_version: format!("v{APP_VERSION}"),
+        latest_tag,
+        release_url,
+        is_newer,
+    })
+}
+
+pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
+    let parse = |s: &str| -> (u32, u32, u32) {
+        let clean = s
+            .trim()
+            .trim_start_matches('v')
+            .split('-')
+            .next()
+            .unwrap_or("");
+        let mut parts = clean.split('.').filter_map(|n| n.parse::<u32>().ok());
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    parse(candidate) > parse(current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semver_comparison_works() {
+        assert!(is_semver_newer("1.0.0", "v1.1.0"));
+        assert!(is_semver_newer("1.1.0", "v2.0.0"));
+        assert!(!is_semver_newer("1.1.0", "v1.1.0"));
+        assert!(!is_semver_newer("1.1.0", "v1.0.9"));
+    }
 
     #[test]
     fn parses_uad_object_and_array_schemas() {

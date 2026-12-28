@@ -5,9 +5,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui-38bdf8.svg)](https://www.rust-lang.org/)
 
-**ColkeApp** is a lightweight, 100% pure-Rust desktop application (**macOS, Windows, and Linux**) for safely debloating Android phones via ADB — **no root, no unlocked bootloader, and full 1-click restore**.
+**ColkeApp (*Colke-Lepaskan*)** is a lightweight, 100% pure-Rust desktop application (**macOS, Windows, and Linux**) for safely debloating Android phones via ADB — **no root, no unlocked bootloader, and full 1-click restore**.
 
-> **Bahasa Indonesia:** Aplikasi desktop ringan (100% Rust) untuk mengecek kesiapan debloat HP Android, menghapus game/iklan/bloatware bawaan secara aman tanpa root, lengkap dengan Quick Debloat Wizard 5-langkah, preset multi-brand, auto-backup `.apk`, dan history perangkat + 1-click restore.
+> **Bahasa Indonesia:** Aplikasi desktop ringan (100% Rust) untuk mengecek kesiapan debloat HP Android, menghapus game/iklan/bloatware bawaan secara aman tanpa root, lengkap dengan Quick Debloat Wizard 5-langkah, preset multi-brand, auto-backup `.apk`, history perangkat + 1-click restore, serta info **Supported Devices**, **Changelog**, dan **Cek Update** langsung di dalam aplikasi.
+
+**Quick Links:** [Download Releases](https://github.com/agusiriawan/colkeapp/releases) • [Supported Devices](SUPPORTED_DEVICES.md) • [Changelog](CHANGELOG.md) • [Contributing](CONTRIBUTING.md) • [Report Bug / Request Preset](https://github.com/agusiriawan/colkeapp/issues)
 
 ---
 
@@ -23,34 +25,35 @@
    - Checks ADB authorization, Android SDK/API & `install-existing` restore support, Package Manager (`pm`) access, MDM/Device Owner locks, Multi-User / Dual Apps (`XSpace`), ROM flavor, and internal storage health.
 
 3. **Curated Multi-Brand Quick Presets + UAD-ng Community Sync**
-   - Out-of-the-box safe presets for:
-     - **Xiaomi / Redmi / POCO (HyperOS 2 & 3 / MIUI)** — including **Anti-Game & Auto-Install Killer** (detects games silently installed by GetApps!) and **Safe Clean (MSA Ads, Analytics, Wallpaper Carousel/Glance)**
-     - **Infinix / Tecno / Itel (Transsion XOS / HiOS)** — AHA Games, Phoenix Browser, Palm Store, Carlcare
-     - **Samsung One UI**, **Oppo / Realme / OnePlus (ColorOS)**, **Vivo / iQOO (Funtouch OS)**
-     - **Google & Microsoft Light Clean** & **Universal Games & Partner Bloat**
+   - Out-of-the-box safe presets for **Xiaomi / Redmi / POCO (HyperOS 2 & 3 / MIUI)**, **Infinix / Tecno / Itel (Transsion XOS/HiOS)**, **Samsung One UI**, **Oppo / Realme / OnePlus (ColorOS)**, **Vivo / iQOO (Funtouch OS)**, **Google & Microsoft Light Clean**, and **Universal Games & Partner Bloat**.
    - **1-Click UAD-ng Sync**: Optionally sync 1,500+ community package definitions from [Universal Android Debloater Next Generation](https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation).
-   - **Shareable JSON Presets**: Export your custom preset to `.json` and share it with friends or the community, or import presets safely (critical packages are stripped automatically).
+   - **Shareable JSON Presets**: Export & import `.json` presets safely (bootloop-critical packages are stripped automatically).
 
 4. **Bootloop Protection & Active-Usage Guard**
-   - Critical system packages (`com.miui.securitycenter`, `com.xiaomi.finddevice`, `com.miui.global.packageinstaller`, `com.xiaomi.ugd`, `com.miui.home`, `com.lbe.security.miui`, `com.miui.daemon`, `com.xiaomi.joyose`, OEM launchers, Play Services, Google Authenticator, etc.) are **hard-locked**.
-   - Reads real Android usage stats (`usagestats`) and warns you before removing apps you actively use!
-   - Includes **Dry Run (Simulation)** mode to test safely without modifying your phone.
+   - Critical OEM & Android packages are **hard-locked** against accidental removal (see [SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)).
+   - Reads Android usage stats (`usagestats`) and warns before removing apps you actively use, plus a **Dry Run (Simulation)** mode.
 
 5. **Auto-Backup `.apk` + Persistent Device History & 1-Click Restore**
-   - Every phone scanned or debloated is saved to persistent history (`history.json`) — browse past devices even when offline.
-   - Automatically pulls `.apk` backups (including split APKs) for 3rd-party packages before uninstalling, enabling **1-click restore for BOTH system and 3rd-party apps**.
-   - Export clean Markdown reports (`.md`) with exact restore commands.
+   - Every phone scanned or debloated is saved to persistent history (`history.json`), browsable even offline.
+   - Automatically pulls `.apk` backups (including split APKs) for 3rd-party apps before uninstalling, enabling **1-click restore for both system and 3rd-party apps**, plus Markdown report export.
 
-6. **Bilingual (ID / EN), Dark / Light Mode & Shareable Summary**
-   - Switch between **Bahasa Indonesia / English** and **Dark / Light** theme live from the top bar.
-   - Clean completion summary modal with 1-click clipboard copy.
+6. **Global UX, In-App Info & Update Checker**
+   - Live **ID / EN** language switcher and **Dark / Light** theme switcher.
+   - Built-in **About & Credits**, searchable **Supported Devices** matrix, **In-App Changelog**, **Check for Updates**, and shareable completion summary card.
+
+---
+
+## Supported Devices
+
+ColkeApp supports **any Android 5.0+ device** with USB Debugging enabled (Android 9.0+ recommended for 1-click system restore, Android 11+ for Wireless ADB). Dedicated presets and bootloop locks are included for **Xiaomi/HyperOS**, **Infinix/Tecno/Itel (Transsion)**, **Samsung One UI**, **Oppo/Realme/OnePlus**, **Vivo/iQOO**, and **Google Pixel/Stock**.
+
+See the full compatibility table and verified hardware reports in **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)**.
 
 ---
 
 ## Download & Installation
 
-### Prebuilt Releases (macOS, Windows, Linux)
-Download the latest release for your OS from the **[GitHub Releases](https://github.com/agusiriawan/colkeapp/releases)** page:
+Download prebuilt binaries (~7–10 MB) from **[GitHub Releases](https://github.com/agusiriawan/colkeapp/releases)**:
 - **macOS (Apple Silicon / Intel):** `ColkeApp-vX.Y.Z-macos-arm64.dmg` or `x64.dmg`
 - **Windows (x64):** `ColkeApp-vX.Y.Z-windows-x64.zip`
 - **Linux (x64):** `ColkeApp-vX.Y.Z-linux-x64.tar.gz`
@@ -72,13 +75,14 @@ Requires Rust 1.85+ (`rustup` recommended):
 git clone https://github.com/agusiriawan/colkeapp.git
 cd colkeapp
 
-# Run unit tests
+# Run unit tests & lints
 cargo test
+cargo clippy --all-targets -- -D warnings
 
 # Run GUI directly
 cargo run --release
 
-# Or run CLI diagnostic check against connected device
+# Or run read-only CLI diagnostic check
 cargo run --release -- --check
 ```
 
@@ -91,12 +95,31 @@ open dist/ColkeApp.app
 
 ---
 
-## Safety & Transparency Disclaimer
-- ColkeApp operates strictly over standard **ADB (`pm uninstall --user 0` / `pm disable-user`)** — it **never requires root**, **never unlocks your bootloader**, and **never modifies read-only system partitions** (`/system`, `/product`, `/vendor`).
-- System apps removed for User 0 can be restored anytime via ColkeApp's **History → Restore** button (`cmd package install-existing`) or a factory reset.
-- Always review the confirmation list before executing, and use **Dry Run** if you want to preview first.
+## Safety, Privacy & Emergency Recovery
+- **100% Local & Private:** ColkeApp never tracks you or sends device data to any server. Network calls happen *only* when you explicitly click **Download ADB**, **Sync UAD-ng**, or **Check Updates**.
+- **Non-Root & Reversible:** Uses standard ADB `--user 0` commands without modifying read-only system partitions.
+- **Manual Restore Command (if ever needed):**
+  ```bash
+  # Restore a system package
+  adb shell cmd package install-existing <package.name>
+  # Re-enable a disabled package
+  adb shell pm enable --user 0 <package.name>
+  ```
+
+---
+
+## Changelog
+
+See **[CHANGELOG.md](CHANGELOG.md)** or view the **Changelog** tab directly inside ColkeApp.
+
+## Credits & Acknowledgements
+- **Author:** Agus Iriawan ([@agusiriawan](https://github.com/agusiriawan))
+- Built with **[Rust](https://www.rust-lang.org/)** and **[eframe / egui](https://github.com/emilk/egui)** by Emil Ernerfeldt
+- Optional community package database powered by **[Universal Android Debloater Next Generation (UAD-ng)](https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation)**
+- ADB powered by **[Google Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools)**
+- Crates: `ureq`, `rustls` (`ring`), `zip`, `serde`, `chrono`, `dirs`
 
 ## Contributing & License
-Pull requests for new brand presets, bootloop-safety rules, and translations are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
+Pull requests for new brand presets, bootloop-safety rules, and translations are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the **[MIT License](LICENSE)**.

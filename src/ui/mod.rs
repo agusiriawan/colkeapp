@@ -1,3 +1,4 @@
+pub mod about_view;
 pub mod device_view;
 pub mod history_view;
 pub mod packages_view;

@@ -517,6 +517,14 @@ impl Default for HistoryStore {
 }
 
 #[derive(Debug, Clone)]
+pub struct UpdateCheckInfo {
+    pub current_version: String,
+    pub latest_tag: String,
+    pub release_url: String,
+    pub is_newer: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct CompletionSummary {
     pub device_title: String,
     pub os_display: String,
