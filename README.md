@@ -9,7 +9,16 @@
 
 > **Bahasa Indonesia:** Aplikasi desktop ringan (100% Rust) untuk mengecek kesiapan debloat HP Android, menghapus game/iklan/bloatware bawaan secara aman tanpa root, lengkap dengan Quick Debloat Wizard 5-langkah, preset multi-brand, auto-backup `.apk`, history perangkat + 1-click restore, serta info **Supported Devices**, **Changelog**, dan **Cek Update** langsung di dalam aplikasi.
 
-**Quick Links:** [Download Releases](https://github.com/agusiriawan/colkeapp/releases) • [Supported Devices](SUPPORTED_DEVICES.md) • [Changelog](CHANGELOG.md) • [Contributing](CONTRIBUTING.md) • [Report Bug / Request Preset](https://github.com/agusiriawan/colkeapp/issues)
+**Quick Links:** [Download Releases](https://github.com/agusiriawan/colkeapp/releases) • [Community Presets](community-presets/) • [Supported Devices](SUPPORTED_DEVICES.md) • [Changelog](CHANGELOG.md) • [Contributing](CONTRIBUTING.md) • [Report Bug / Request Preset](https://github.com/agusiriawan/colkeapp/issues)
+
+---
+
+## Screenshots
+
+| Quick Debloat Wizard & Device Check | Quick Presets & Package Manager |
+|---|---|
+| ![ColkeApp Device Check & Wizard](docs/screenshots/overview.png) | ![ColkeApp Quick Presets](docs/screenshots/presets.png) |
+| ![ColkeApp Package Manager & Sizes](docs/screenshots/packages.png) | ![ColkeApp History & Snapshot Diff](docs/screenshots/history.png) |
 
 ---
 
@@ -18,6 +27,7 @@
 1. **5-Step Top Quick Debloat Wizard & Zero-Friction ADB**
    - Guides you step by step: **ADB Engine → Detect Phone → USB Debugging → Support Check → Quick Debloat**.
    - **Auto-Download Official Google ADB (`platform-tools`)** in 1 click if ADB is not installed on your computer.
+   - **Per-Brand USB Debugging Guide** built into Wizard Steps 2 & 3 (Xiaomi/HyperOS, Samsung, Oppo/Realme, Vivo/iQOO, Infinix/Tecno/Itel, Pixel + Windows USB Driver link).
    - **Real-Time USB Hotplug Auto-Detection**: Wizard automatically updates as soon as you plug in a USB cable or tap *Allow* on your phone.
    - **Wireless ADB (Wi-Fi Debugging)**: Built-in Android 11+ `adb pair` & `adb connect` modal — no USB data cable required.
 
@@ -33,12 +43,15 @@
    - Critical OEM & Android packages are **hard-locked** against accidental removal (see [SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)).
    - Reads Android usage stats (`usagestats`) and warns before removing apps you actively use, plus a **Dry Run (Simulation)** mode.
 
-5. **Auto-Backup `.apk` + Persistent Device History & 1-Click Restore**
-   - Every phone scanned or debloated is saved to persistent history (`history.json`), browsable even offline.
+5. **APK Size Estimator, Snapshot Diff, Full `.zip` Backup & 1-Click Restore**
+   - Displays **APK & native footprint (MB/GB)** per package with **Largest Size** sorting and **Estimated Space Freed** in the shareable completion card.
+   - **Snapshot Diff (`Before vs Now`)** detects apps or games auto-installed silently after your first scan, with 1-click **Select in Packages**.
+   - Every phone scanned or debloated is saved to persistent history (`history.json`), browsable even offline, with **Full Backup Export/Import (`.zip`)** for moving to a new computer.
    - Automatically pulls `.apk` backups (including split APKs) for 3rd-party apps before uninstalling, enabling **1-click restore for both system and 3rd-party apps**, plus Markdown report export.
 
-6. **Global UX, In-App Info & Update Checker**
+6. **Global UX, Community Presets, In-App Info & Update Checker**
    - Live **ID / EN** language switcher and **Dark / Light** theme switcher.
+   - Ready-to-import community presets in [`community-presets/`](community-presets/) (`xiaomi-hyperos-antigame-id.json`, `xiaomi-hyperos-safe-clean.json`, `infinix-tecno-transsion-clean.json`, `samsung-oneui-safe-clean.json`).
    - Built-in **About & Credits**, searchable **Supported Devices** matrix, **In-App Changelog**, **Check for Updates**, and shareable completion summary card.
 
 ---
@@ -53,10 +66,11 @@ See the full compatibility table and verified hardware reports in **[SUPPORTED_D
 
 ## Download & Installation
 
-Download prebuilt binaries (~7–10 MB) from **[GitHub Releases](https://github.com/agusiriawan/colkeapp/releases)**:
+Download prebuilt binaries (~7–10 MB) + `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/agusiriawan/colkeapp/releases)**:
 - **macOS (Apple Silicon / Intel):** `ColkeApp-vX.Y.Z-macos-arm64.dmg` or `x64.dmg`
 - **Windows (x64):** `ColkeApp-vX.Y.Z-windows-x64.zip`
 - **Linux (x64):** `ColkeApp-vX.Y.Z-linux-x64.tar.gz`
+- **Checksums:** `SHA256SUMS.txt` (verify integrity with `shasum -a 256 -c SHA256SUMS.txt` on macOS/Linux or `Get-FileHash` in Windows PowerShell)
 
 > **macOS Gatekeeper Note (Unsigned Open-Source App):**
 > Because this open-source build is ad-hoc signed rather than Apple-notarized, macOS may show *"ColkeApp cannot be verified"*. After dragging `ColkeApp.app` to Applications, run once in Terminal:
@@ -64,6 +78,9 @@ Download prebuilt binaries (~7–10 MB) from **[GitHub Releases](https://github.
 > xattr -cr /Applications/ColkeApp.app
 > ```
 > Then open `ColkeApp.app` normally.
+
+> **Windows SmartScreen Note (Unsigned Open-Source Binary):**
+> Windows Defender SmartScreen may show *"Windows protected your PC"* on a freshly built open-source `.exe`. Click **More info → Run anyway** (you can verify the SHA-256 hash against `SHA256SUMS.txt` or inspect the transparent GitHub Actions build log first). If your Android phone is not detected on Windows, install your brand's official [Android OEM USB Driver](https://developer.android.com/studio/run/oem-usb) or use **Wi-Fi ADB**.
 
 ---
 

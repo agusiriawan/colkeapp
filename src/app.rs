@@ -1,12 +1,13 @@
-use crate::adb::AdbClient;
+use crate::adb::{AdbClient, reveal_in_file_manager};
 use crate::history::{
-    load_history, load_settings, record_session, save_custom_preset, save_history, save_settings,
-    upsert_device_snapshot,
+    export_full_backup_zip, import_full_backup_zip, load_history, load_settings, record_session,
+    save_custom_preset, save_history, save_settings, upsert_device_snapshot,
 };
 use crate::i18n::{Language, tr};
 use crate::models::{
     ActionResultRecord, AdbDeviceSummary, AppSettings, CompletionSummary, DebloatAction,
     DeviceInfo, HistoryStore, KnownPackageMeta, PackageEntry, Preset, UpdateCheckInfo,
+    format_bytes,
 };
 use crate::network::{
     APP_VERSION, check_latest_github_release, download_official_platform_tools,
@@ -61,8 +62,32 @@ pub enum PackageFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsbGuideBrand {
+    Xiaomi,
+    Samsung,
+    OppoRealme,
+    VivoIqoo,
+    InfinixTecno,
+    PixelStock,
+}
+
+impl UsbGuideBrand {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Xiaomi => "Xiaomi / HyperOS",
+            Self::Samsung => "Samsung",
+            Self::OppoRealme => "Oppo / Realme",
+            Self::VivoIqoo => "Vivo / iQOO",
+            Self::InfinixTecno => "Infinix / Tecno / Itel",
+            Self::PixelStock => "Pixel / Stock",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageSort {
     Safety,
+    Largest,
     NameAsc,
     MostUsed,
     LeastUsed,
@@ -72,6 +97,7 @@ impl PackageSort {
     pub fn label(self, lang: Language) -> &'static str {
         match self {
             Self::Safety => tr(lang, "Keamanan", "Safety"),
+            Self::Largest => tr(lang, "Terbesar (Ukuran)", "Largest Size"),
             Self::NameAsc => tr(lang, "Nama A-Z", "Name A-Z"),
             Self::MostUsed => tr(lang, "Sering Dipakai", "Most Used"),
             Self::LeastUsed => tr(lang, "Jarang Dipakai", "Least Used"),
@@ -130,11 +156,13 @@ pub struct ColkeApp {
     pub wizard_focused_step: Option<usize>,
     pub wizard_preset_id: String,
 
-    // Wireless ADB modal
+    // Wireless ADB & USB Guide modals
     pub show_wireless_modal: bool,
     pub wireless_connect_addr: String,
     pub wireless_pair_addr: String,
     pub wireless_pair_code: String,
+    pub show_usb_guide_modal: bool,
+    pub usb_guide_brand: UsbGuideBrand,
 
     // Presets & Packages UI state
     pub preset_filter: PresetFilterMode,
@@ -149,6 +177,8 @@ pub struct ColkeApp {
 
     pub history: HistoryStore,
     pub selected_history_serial: Option<String>,
+    pub show_import_backup_bar: bool,
+    pub import_backup_path: String,
 
     // About & Info tab state
     pub about_subtab: AboutSubTab,
@@ -200,6 +230,8 @@ impl ColkeApp {
             wireless_connect_addr: String::new(),
             wireless_pair_addr: String::new(),
             wireless_pair_code: String::new(),
+            show_usb_guide_modal: false,
+            usb_guide_brand: UsbGuideBrand::Xiaomi,
             preset_filter: PresetFilterMode::RecommendedForDevice,
             show_import_preset_bar: false,
             import_preset_path: String::new(),
@@ -211,6 +243,8 @@ impl ColkeApp {
             new_preset_name: String::new(),
             history,
             selected_history_serial: None,
+            show_import_backup_bar: false,
+            import_backup_path: String::new(),
             about_subtab: AboutSubTab::AboutAndCredits,
             supported_search_query: String::new(),
             update_check_status: None,
@@ -685,6 +719,59 @@ impl ColkeApp {
         self.toast = Some(("Custom preset deleted.".into(), c.amber));
     }
 
+    pub fn export_full_backup_now(&mut self) {
+        let c = self.colors();
+        let lang = self.settings.language;
+        let _ = save_history(&self.history);
+        match export_full_backup_zip() {
+            Ok(path) => {
+                self.log(format!("Full backup ZIP exported: {}", path.display()));
+                self.toast = Some((
+                    format!(
+                        "{}: {}",
+                        tr(lang, "Full backup tersimpan", "Full backup saved"),
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("backup.zip")
+                    ),
+                    c.green,
+                ));
+                reveal_in_file_manager(&path, true);
+            }
+            Err(e) => {
+                self.toast = Some((e, c.red));
+            }
+        }
+    }
+
+    pub fn import_full_backup_from_input(&mut self) {
+        let path_str = self.import_backup_path.trim().to_string();
+        if path_str.is_empty() {
+            return;
+        }
+        let c = self.colors();
+        let lang = self.settings.language;
+        match import_full_backup_zip(Path::new(&path_str), &mut self.history) {
+            Ok(sum) => {
+                self.rebuild_preset_cache();
+                self.import_backup_path.clear();
+                self.show_import_backup_bar = false;
+                let msg = format!(
+                    "{}: {} HP, {} preset, {} file APK",
+                    tr(lang, "Backup berhasil diimpor", "Backup imported"),
+                    sum.devices_merged,
+                    sum.presets_added,
+                    sum.apk_files_restored
+                );
+                self.log(msg.clone());
+                self.toast = Some((msg, c.green));
+            }
+            Err(e) => {
+                self.toast = Some((e, c.red));
+            }
+        }
+    }
+
     fn poll_worker(&mut self) {
         let c = self.colors();
         while let Ok(ev) = self.rx.try_recv() {
@@ -841,6 +928,17 @@ impl ColkeApp {
                         .iter()
                         .filter(|r| r.backup_apk_dir.is_some())
                         .count();
+                    let bytes_freed: u64 = results
+                        .iter()
+                        .filter(|r| {
+                            r.success
+                                && matches!(
+                                    r.action,
+                                    DebloatAction::UninstallUser0 | DebloatAction::Disable
+                                )
+                        })
+                        .map(|r| r.size_bytes)
+                        .sum();
 
                     let (dev_title, os_disp) = self
                         .active_device_info
@@ -872,6 +970,7 @@ impl ColkeApp {
                         succeeded,
                         failed,
                         backed_up_apks,
+                        bytes_freed,
                         duration_ms,
                         packages: results
                             .iter()
@@ -1256,7 +1355,12 @@ impl ColkeApp {
                 });
 
                 ui.add_space(10.0);
-                ui.columns(3, |cols| {
+                let freed_text = if summary.bytes_freed > 0 {
+                    format!("~{}", format_bytes(summary.bytes_freed))
+                } else {
+                    "—".to_string()
+                };
+                ui.columns(4, |cols| {
                     kpi_card(
                         &mut cols[0],
                         &c,
@@ -1268,13 +1372,25 @@ impl ColkeApp {
                     kpi_card(
                         &mut cols[1],
                         &c,
+                        tr(lang, "ESTIMASI RUANG", "EST. SPACE"),
+                        &freed_text,
+                        tr(
+                            lang,
+                            "Ukuran paket dibersihkan",
+                            "Cleaned package footprint",
+                        ),
+                        c.amber,
+                    );
+                    kpi_card(
+                        &mut cols[2],
+                        &c,
                         "BACKUP APK",
                         &format!("{}", summary.backed_up_apks),
                         tr(lang, "Siap 1-click restore", "1-click restorable"),
                         c.accent,
                     );
                     kpi_card(
-                        &mut cols[2],
+                        &mut cols[3],
                         &c,
                         tr(lang, "DURASI", "DURATION"),
                         &format!("{:.1}s", summary.duration_ms as f64 / 1000.0),
@@ -1348,6 +1464,258 @@ impl ColkeApp {
         }
         if close {
             self.completion_summary = None;
+        }
+    }
+
+    fn render_usb_guide_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        if !self.show_usb_guide_modal {
+            return;
+        }
+        let c = self.colors();
+        let lang = self.settings.language;
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut close = false;
+        let mut open_wireless = false;
+
+        egui::Window::new(tr(
+            lang,
+            "Panduan Aktifkan USB Debugging per Brand",
+            "USB Debugging Setup Guide by Brand",
+        ))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(580.0)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "Pilih merek HP Android Anda untuk melihat langkah cepat mengaktifkan Developer Options & USB Debugging.",
+                    "Select your Android brand below for step-by-step Developer Options & USB Debugging instructions.",
+                ))
+                .size(12.0)
+                .color(c.text_secondary),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                for b in [
+                    UsbGuideBrand::Xiaomi,
+                    UsbGuideBrand::Samsung,
+                    UsbGuideBrand::OppoRealme,
+                    UsbGuideBrand::VivoIqoo,
+                    UsbGuideBrand::InfinixTecno,
+                    UsbGuideBrand::PixelStock,
+                ] {
+                    ui.selectable_value(&mut self.usb_guide_brand, b, b.label());
+                }
+            });
+            ui.add_space(8.0);
+
+            let (steps_id, steps_en, note_id, note_en): (
+                &[&str],
+                &[&str],
+                &str,
+                &str,
+            ) = match self.usb_guide_brand {
+                UsbGuideBrand::Xiaomi => (
+                    &[
+                        "1. Buka Pengaturan (Settings) → Tentang Ponsel (About Phone).",
+                        "2. Ketuk 'Versi OS' (HyperOS / MIUI Version) 7 kali hingga muncul 'Anda sekarang pengembang'.",
+                        "3. Kembali ke Pengaturan → Setelan Tambahan (Additional Settings) → Opsi Pengembang.",
+                        "4. Aktifkan 'USB Debugging' (tunggu hitung mundur peringatan lalu tekan OK).",
+                        "5. Colok kabel USB data → ubah mode USB ke 'Transfer File / Android Auto' → tekan 'Allow' pada pop-up RSA di layar HP.",
+                    ],
+                    &[
+                        "1. Open Settings → About Phone.",
+                        "2. Tap 'OS Version' (HyperOS / MIUI Version) 7 times until Developer Options is enabled.",
+                        "3. Go to Settings → Additional Settings → Developer Options.",
+                        "4. Turn ON 'USB Debugging' (accept the countdown warning prompt).",
+                        "5. Plug in a USB data cable → choose 'File Transfer' → tap 'Allow' on the RSA prompt.",
+                    ],
+                    "Tips Xiaomi: Tidak perlu login Mi Account untuk debloat standar (`pm uninstall --user 0`). Jika ingin install APK via ADB/restore 3rd-party, aktifkan juga 'Install via USB'.",
+                    "Xiaomi tip: Standard debloating (`pm uninstall --user 0`) works without signing into a Mi Account. Enable 'Install via USB' if you want 1-click 3rd-party APK restore.",
+                ),
+                UsbGuideBrand::Samsung => (
+                    &[
+                        "1. Buka Settings → About Phone → Software Information.",
+                        "2. Ketuk 'Build Number' 7 kali lalu masukkan PIN/pola layar.",
+                        "3. Kembali ke Settings paling bawah → Developer Options.",
+                        "4. Aktifkan 'USB Debugging' lalu tekan OK.",
+                        "5. Colok USB ke komputer → tekan 'Allow' pada pop-up 'Allow USB debugging?'.",
+                    ],
+                    &[
+                        "1. Open Settings → About Phone → Software Information.",
+                        "2. Tap 'Build Number' 7 times and enter your lock screen PIN.",
+                        "3. Return to the bottom of Settings → Developer Options.",
+                        "4. Toggle 'USB Debugging' ON and confirm.",
+                        "5. Connect via USB → tap 'Allow' on the 'Allow USB debugging?' prompt.",
+                    ],
+                    "Tips Windows: Jika HP Samsung belum muncul di Windows, pasang Samsung Android USB Driver resmi.",
+                    "Windows tip: If your Galaxy phone is not detected on Windows, install the official Samsung Android USB Driver.",
+                ),
+                UsbGuideBrand::OppoRealme => (
+                    &[
+                        "1. Buka Pengaturan → Tentang Perangkat (About Device) → Versi (Version).",
+                        "2. Ketuk 'Nomor Kompilasi' (Build Number) 7 kali.",
+                        "3. Kembali ke Pengaturan → Pengaturan Sistem (System Settings) → Opsi Pengembang.",
+                        "4. Aktifkan 'USB Debugging' dan (opsional) 'Nonaktifkan Pemantauan Izin' jika ada.",
+                        "5. Colok USB → pilih 'Transfer File' → tekan 'Izinkan' pada pop-up RSA.",
+                    ],
+                    &[
+                        "1. Open Settings → About Device → Version.",
+                        "2. Tap 'Build Number' 7 times.",
+                        "3. Go to Settings → System Settings → Developer Options.",
+                        "4. Enable 'USB Debugging' (and optionally 'Disable Permission Monitoring').",
+                        "5. Connect USB → select 'Transfer Files' → tap 'Allow' on the phone prompt.",
+                    ],
+                    "Tips ColorOS/Realme UI: Selalu pilih mode USB 'Transfer File' bukan 'Charge Only'.",
+                    "ColorOS/Realme tip: Make sure the USB connection mode is set to 'Transfer Files', not 'Charge Only'.",
+                ),
+                UsbGuideBrand::VivoIqoo => (
+                    &[
+                        "1. Buka Pengaturan → Tentang Ponsel → Informasi Perangkat Lunak.",
+                        "2. Ketuk 'Nomor Versi / Build Number' 7 kali.",
+                        "3. Kembali ke Pengaturan → Sistem → Opsi Pengembang.",
+                        "4. Aktifkan 'USB Debugging' dan 'USB Debugging (Pengaturan Keamanan)' bila tersedia.",
+                        "5. Colok kabel USB → ubah ke mode 'Transfer File' → setujui izin di layar HP.",
+                    ],
+                    &[
+                        "1. Open Settings → About Phone → Software Information.",
+                        "2. Tap 'Software Version / Build Number' 7 times.",
+                        "3. Go to Settings → System → Developer Options.",
+                        "4. Turn ON 'USB Debugging' (and 'USB Debugging Security Settings' if shown).",
+                        "5. Connect USB → choose 'File Transfer' → approve RSA authorization.",
+                    ],
+                    "Tips Vivo/iQOO: Jika pop-up RSA tidak muncul, matikan lalu nyalakan ulang sakelar USB Debugging.",
+                    "Vivo/iQOO tip: If the RSA dialog does not appear, toggle USB Debugging off and back on.",
+                ),
+                UsbGuideBrand::InfinixTecno => (
+                    &[
+                        "1. Buka Pengaturan → Ponsel Saya (My Phone).",
+                        "2. Ketuk 'Nomor Bentukan / Build Number' 7 kali hingga aktif.",
+                        "3. Kembali ke Pengaturan → Sistem (System) → Opsi Pengembang.",
+                        "4. Aktifkan 'USB Debugging'.",
+                        "5. Colok kabel USB data → pilih 'Transfer File' → tekan 'Izinkan' di layar HP.",
+                    ],
+                    &[
+                        "1. Open Settings → My Phone.",
+                        "2. Tap 'Build Number' 7 times.",
+                        "3. Return to Settings → System → Developer Options.",
+                        "4. Enable 'USB Debugging'.",
+                        "5. Connect USB data cable → choose 'File Transfer' → tap 'Allow'.",
+                    ],
+                    "Tips Infinix/Tecno/Itel: Gunakan kabel USB yang mendukung transfer data (bukan kabel charger saja), lalu pilih preset Transsion Safe Clean di ColkeApp!",
+                    "Transsion tip: Use a data-capable USB cable (not charge-only), then pick the Transsion Safe Clean preset in ColkeApp!",
+                ),
+                UsbGuideBrand::PixelStock => (
+                    &[
+                        "1. Buka Settings → About Phone.",
+                        "2. Ketuk 'Build Number' 7 kali lalu konfirmasi PIN.",
+                        "3. Buka Settings → System → Developer Options.",
+                        "4. Aktifkan 'USB Debugging'.",
+                        "5. Colok USB → tekan 'Allow' pada dialog 'Allow USB debugging?'.",
+                    ],
+                    &[
+                        "1. Open Settings → About Phone.",
+                        "2. Tap 'Build Number' 7 times and enter your PIN.",
+                        "3. Go to Settings → System → Developer Options.",
+                        "4. Toggle 'USB Debugging' ON.",
+                        "5. Connect via USB → tap 'Allow' on the prompt.",
+                    ],
+                    "Tips Android 11+: Tidak punya kabel USB data? Gunakan fitur Wi-Fi ADB (Wireless Debugging) bawaan ColkeApp!",
+                    "Android 11+ tip: Don't have a USB data cable handy? Use ColkeApp's built-in Wi-Fi ADB (Wireless Debugging)!",
+                ),
+            };
+
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    let steps = if lang == Language::Id {
+                        steps_id
+                    } else {
+                        steps_en
+                    };
+                    for s in steps {
+                        ui.label(RichText::new(*s).size(12.5).color(c.text));
+                        ui.add_space(4.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(lang, note_id, note_en))
+                            .size(11.5)
+                            .color(c.amber),
+                    );
+                });
+
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(c.blue_bg)
+                .stroke(Stroke::new(1.0, c.accent))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Pengguna Windows: Jika HP belum terdeteksi di Device Manager, pasang OEM USB Driver resmi.",
+                                "Windows Users: If your phone does not appear in Device Manager, install the official OEM USB Driver.",
+                            ))
+                            .size(11.5)
+                            .color(c.text_secondary),
+                        );
+                        ui.hyperlink_to(
+                            RichText::new("Google OEM USB Drivers →")
+                                .size(11.5)
+                                .color(c.accent)
+                                .strong(),
+                            "https://developer.android.com/studio/run/oem-usb",
+                        );
+                    });
+                });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(tr(
+                        lang,
+                        "Pakai Wi-Fi ADB (Tanpa Kabel)",
+                        "Use Wi-Fi ADB (No Cable)",
+                    ))
+                    .clicked()
+                {
+                    open_wireless = true;
+                    close = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary_button(
+                        ui,
+                        &c,
+                        tr(lang, "Mengerti, Tutup", "Got It, Close"),
+                        true,
+                        c.accent_btn,
+                    )
+                    .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        });
+
+        if close {
+            self.show_usb_guide_modal = false;
+        }
+        if open_wireless {
+            self.show_wireless_modal = true;
         }
     }
 }
@@ -1719,6 +2087,7 @@ impl eframe::App for ColkeApp {
         let scope = ui.scope_id();
         self.render_confirmation_modal(ui.ctx(), scope.with("modal_confirm_bg"));
         self.render_wireless_modal(ui.ctx(), scope.with("modal_wireless_bg"));
+        self.render_usb_guide_modal(ui.ctx(), scope.with("modal_usb_guide_bg"));
         self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
     }
 }

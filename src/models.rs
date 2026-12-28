@@ -287,6 +287,8 @@ pub struct KnownPackageMeta {
 pub struct PackageEntry {
     pub package_name: String,
     pub apk_path: String,
+    #[serde(default)]
+    pub apk_size_bytes: u64,
     pub is_system: bool,
     pub is_installed_u0: bool,
     pub is_disabled: bool,
@@ -297,6 +299,21 @@ pub struct PackageEntry {
     pub is_game_flag: bool,
     pub known_meta: Option<KnownPackageMeta>,
     pub auto_flag_reason: Option<String>,
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes == 0 {
+        "—".to_string()
+    } else if (bytes as f64) < MB {
+        format!("{:.0} KB", (bytes as f64 / KB).max(1.0))
+    } else if (bytes as f64) < GB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else {
+        format!("{:.2} GB", bytes as f64 / GB)
+    }
 }
 
 impl PackageEntry {
@@ -440,6 +457,8 @@ pub struct ActionResultRecord {
     pub restored: bool,
     #[serde(default)]
     pub backup_apk_dir: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -525,6 +544,13 @@ pub struct UpdateCheckInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct BackupImportSummary {
+    pub devices_merged: usize,
+    pub presets_added: usize,
+    pub apk_files_restored: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct CompletionSummary {
     pub device_title: String,
     pub os_display: String,
@@ -534,6 +560,7 @@ pub struct CompletionSummary {
     pub succeeded: usize,
     pub failed: usize,
     pub backed_up_apks: usize,
+    pub bytes_freed: u64,
     pub duration_ms: u128,
     pub packages: Vec<String>,
 }
@@ -541,9 +568,18 @@ pub struct CompletionSummary {
 impl CompletionSummary {
     pub fn share_text(&self, lang: Language) -> String {
         let mode = if self.dry_run { " [Dry Run]" } else { "" };
+        let space_part = if self.bytes_freed > 0 {
+            format!(
+                " • ~{} {}",
+                format_bytes(self.bytes_freed),
+                tr(lang, "dibebaskan", "freed")
+            )
+        } else {
+            String::new()
+        };
         match lang {
             Language::Id => format!(
-                "ColkeApp Debloat Selesai{mode}\nHP: {} ({})\nPreset: {}\nHasil: {}/{} paket berhasil ({} backup APK) dalam {:.1} detik\nRepo: https://github.com/agusiriawan/colkeapp",
+                "ColkeApp Debloat Selesai{mode}\nHP: {} ({})\nPreset: {}\nHasil: {}/{} paket berhasil ({} backup APK{space_part}) dalam {:.1} detik\nRepo: https://github.com/agusiriawan/colkeapp",
                 self.device_title,
                 self.os_display,
                 self.preset_name,
@@ -553,7 +589,7 @@ impl CompletionSummary {
                 self.duration_ms as f64 / 1000.0
             ),
             Language::En => format!(
-                "ColkeApp Debloat Complete{mode}\nDevice: {} ({})\nPreset: {}\nResult: {}/{} packages succeeded ({} APK backups) in {:.1}s\nRepo: https://github.com/agusiriawan/colkeapp",
+                "ColkeApp Debloat Complete{mode}\nDevice: {} ({})\nPreset: {}\nResult: {}/{} packages succeeded ({} APK backups{space_part}) in {:.1}s\nRepo: https://github.com/agusiriawan/colkeapp",
                 self.device_title,
                 self.os_display,
                 self.preset_name,

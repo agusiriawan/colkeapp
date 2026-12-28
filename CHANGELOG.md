@@ -2,6 +2,18 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+- **Per-Brand USB Debugging Guide Modal** directly in Top Wizard Steps 2 & 3 covering **Xiaomi / HyperOS**, **Samsung**, **Oppo / Realme**, **Vivo / iQOO**, **Infinix / Tecno / Itel**, and **Google Pixel / Stock** (plus official Windows OEM USB Driver link).
+- **APK Size Measurement & Space Freed Estimate (MB/GB)**:
+  - Fast chunked `du -sk` / `stat` size measurement during package scan (including split APKs & native libraries for `/data/app/` packages).
+  - Dedicated **Size** column and **Largest Size** sort option in the `Packages` view, live selected footprint counter (`Debloat Selected (7 • ~184.2 MB)`), Quick Wizard preset size badge, and an **Est. Space** KPI card inside the shareable **Debloat Complete** summary modal.
+- **Snapshot Diff (`Before vs Now`)** in the `History` tab: compares live installed packages on a connected phone against its initial snapshot (`initial_packages_snapshot`), highlighting newly installed apps/games (`+NEW`) with 1-click **Select in Packages**.
+- **Portable Full Backup Export & Import (`.zip`)** in the `History` tab: archives `history.json`, `settings.json`, `presets/`, and `apk_backups/` into one `.zip` file and safely restores/merges with zip-slip protection and bootloop-package sanitization.
+- **`community-presets/`** folder in the repository with ready-to-import `colkeapp-preset-v1` JSON presets for Xiaomi HyperOS, Infinix/Tecno Transsion, and Samsung One UI.
+- **Automated `SHA256SUMS.txt`** checksum generation in `.github/workflows/release.yml`, plus Windows SmartScreen / macOS Gatekeeper verification guide and app screenshots in `README.md`.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added

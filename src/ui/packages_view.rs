@@ -1,6 +1,6 @@
 use crate::app::{ColkeApp, PackageFilter, PackageSort, PendingActionModal};
 use crate::i18n::tr;
-use crate::models::{DebloatAction, PackageCategory, SafetyTier};
+use crate::models::{DebloatAction, PackageCategory, SafetyTier, format_bytes};
 use crate::ui::{badge, card_frame, primary_button, safety_badge};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -47,6 +47,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         &mut app.package_sort,
                         PackageSort::Safety,
                         PackageSort::Safety.label(lang),
+                    );
+                    ui.selectable_value(
+                        &mut app.package_sort,
+                        PackageSort::Largest,
+                        PackageSort::Largest.label(lang),
                     );
                     ui.selectable_value(
                         &mut app.package_sort,
@@ -214,6 +219,18 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     match app.package_sort {
         PackageSort::Safety => {}
+        PackageSort::Largest => {
+            visible_indices.sort_by(|&a, &b| {
+                app.packages[b]
+                    .apk_size_bytes
+                    .cmp(&app.packages[a].apk_size_bytes)
+                    .then_with(|| {
+                        app.packages[a]
+                            .package_name
+                            .cmp(&app.packages[b].package_name)
+                    })
+            });
+        }
         PackageSort::NameAsc => {
             visible_indices.sort_by(|&a, &b| {
                 app.packages[a]
@@ -264,11 +281,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 .min_scrolled_height(table_h)
                 .max_scroll_height(table_h)
                 .column(Column::exact(36.0))
-                .column(Column::remainder().at_least(260.0))
+                .column(Column::remainder().at_least(235.0))
+                .column(Column::initial(114.0).at_least(92.0))
                 .column(Column::initial(118.0).at_least(96.0))
-                .column(Column::initial(126.0).at_least(100.0))
-                .column(Column::initial(150.0).at_least(120.0))
-                .column(Column::initial(92.0).at_least(78.0))
+                .column(Column::initial(82.0).at_least(68.0))
+                .column(Column::initial(140.0).at_least(114.0))
+                .column(Column::initial(88.0).at_least(74.0))
                 .header(26.0, |mut header| {
                     header.col(|ui| {
                         ui.label(RichText::new("✓").size(11.0).color(c.muted));
@@ -296,6 +314,14 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     header.col(|ui| {
                         ui.label(
                             RichText::new(tr(lang, "Kategori", "Category"))
+                                .size(11.5)
+                                .strong()
+                                .color(c.text_secondary),
+                        );
+                    });
+                    header.col(|ui| {
+                        ui.label(
+                            RichText::new(tr(lang, "Ukuran", "Size"))
                                 .size(11.5)
                                 .strong()
                                 .color(c.text_secondary),
@@ -382,6 +408,20 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         });
 
                         row.col(|ui| {
+                            let sz = pkg.apk_size_bytes;
+                            let sz_col = if sz >= 200 * 1024 * 1024 {
+                                c.red
+                            } else if sz >= 60 * 1024 * 1024 {
+                                c.amber
+                            } else if sz > 0 {
+                                c.text_secondary
+                            } else {
+                                c.muted
+                            };
+                            ui.label(RichText::new(format_bytes(sz)).size(11.5).color(sz_col));
+                        });
+
+                        row.col(|ui| {
                             ui.vertical(|ui| {
                                 let (inst_lbl, inst_col) = match pkg.installer.as_deref() {
                                     Some("com.xiaomi.mipicks") => ("GetApps (mipicks)", c.amber),
@@ -454,6 +494,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             let busy = app.is_busy();
             let selected_vec: Vec<String> = app.selected_packages.iter().cloned().collect();
             let sel_count = selected_vec.len();
+            let sel_bytes: u64 = selected_vec
+                .iter()
+                .filter_map(|name| app.packages.iter().find(|p| &p.package_name == name))
+                .map(|p| p.apk_size_bytes)
+                .sum();
             let has_sel = sel_count > 0 && !busy;
 
             ui.horizontal(|ui| {
@@ -502,11 +547,19 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let size_tag = if sel_bytes > 0 {
+                        format!(" • ~{}", format_bytes(sel_bytes))
+                    } else {
+                        String::new()
+                    };
                     let main_lbl = if app.dry_run {
-                        format!("{} ({sel_count})", tr(lang, "Simulasi", "Simulate"))
+                        format!(
+                            "{} ({sel_count}{size_tag})",
+                            tr(lang, "Simulasi", "Simulate")
+                        )
                     } else {
                         format!(
-                            "{} ({sel_count})",
+                            "{} ({sel_count}{size_tag})",
                             tr(lang, "Debloat Terpilih", "Debloat Selected")
                         )
                     };

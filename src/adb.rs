@@ -77,6 +77,16 @@ impl AdbClient {
         self.run(&args)
     }
 
+    /// Executes an ADB shell command and returns stdout even if some sub-paths return non-zero.
+    fn shell_lossy(&self, serial: &str, shell_args: &[&str]) -> String {
+        let mut args = vec!["-s", serial, "shell"];
+        args.extend_from_slice(shell_args);
+        match Command::new(&self.binary).args(&args).output() {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).to_string(),
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn list_devices(&self) -> Result<Vec<AdbDeviceSummary>, String> {
         let out = self.run(&["devices", "-l"])?;
         Ok(parse_adb_devices(&out))
@@ -527,6 +537,7 @@ impl AdbClient {
                     PackageEntry {
                         package_name: pkg,
                         apk_path: path,
+                        apk_size_bytes: 0,
                         is_system: false,
                         is_installed_u0: true,
                         is_disabled,
@@ -548,6 +559,7 @@ impl AdbClient {
                 map.entry(pkg.clone()).or_insert_with(|| PackageEntry {
                     package_name: pkg,
                     apk_path: path,
+                    apk_size_bytes: 0,
                     is_system: true,
                     is_installed_u0: true,
                     is_disabled,
@@ -567,6 +579,7 @@ impl AdbClient {
                 map.entry(pkg.clone()).or_insert_with(|| PackageEntry {
                     package_name: pkg,
                     apk_path: path,
+                    apk_size_bytes: 0,
                     is_system: true,
                     is_installed_u0: false,
                     is_disabled: false,
@@ -588,6 +601,8 @@ impl AdbClient {
         if include_usage && let Ok(usage) = self.shell(serial, &["dumpsys", "usagestats"]) {
             enrich_from_usagestats(&usage, &mut map);
         }
+
+        self.enrich_apk_sizes(serial, &mut map);
 
         for entry in map.values_mut() {
             entry.known_meta = lookup_package_meta_with_uad(&entry.package_name, uad_db);
@@ -634,6 +649,7 @@ impl AdbClient {
                 is_system: entry.is_system,
                 restored: false,
                 backup_apk_dir: None,
+                size_bytes: entry.apk_size_bytes,
             };
         }
 
@@ -681,6 +697,7 @@ impl AdbClient {
                     DebloatAction::RestoreExisting | DebloatAction::Enable
                 ),
                 backup_apk_dir: None,
+                size_bytes: entry.apk_size_bytes,
             };
         }
 
@@ -780,6 +797,7 @@ impl AdbClient {
                             DebloatAction::RestoreExisting | DebloatAction::Enable
                         ),
                     backup_apk_dir,
+                    size_bytes: entry.apk_size_bytes,
                 }
             }
             Err(err) => ActionResultRecord {
@@ -791,7 +809,74 @@ impl AdbClient {
                 is_system: entry.is_system,
                 restored: false,
                 backup_apk_dir,
+                size_bytes: entry.apk_size_bytes,
             },
+        }
+    }
+
+    fn enrich_apk_sizes(&self, serial: &str, map: &mut BTreeMap<String, PackageEntry>) {
+        // 1) For /data/app/ apps (3rd-party & updated system apps), query total dir footprint via `du -sk`
+        //    so split APKs + native .so libs are accurately counted.
+        let mut dir_to_pkg: HashMap<String, String> = HashMap::new();
+        let mut data_dirs: Vec<String> = Vec::new();
+        let mut sys_path_to_pkg: HashMap<String, String> = HashMap::new();
+        let mut sys_paths: Vec<String> = Vec::new();
+
+        for (pkg, entry) in map.iter() {
+            if !entry.is_installed_u0 || entry.is_overlay_or_apex() {
+                continue;
+            }
+            if !is_safe_shell_path(&entry.apk_path) {
+                continue;
+            }
+            if entry.apk_path.starts_with("/data/app/") {
+                if let Some(parent) = Path::new(&entry.apk_path).parent().and_then(|p| p.to_str())
+                    && is_safe_shell_path(parent)
+                {
+                    let parent_s = parent.to_string();
+                    dir_to_pkg.insert(parent_s.clone(), pkg.clone());
+                    data_dirs.push(parent_s);
+                }
+            } else if entry.apk_path.ends_with(".apk") {
+                sys_path_to_pkg.insert(entry.apk_path.clone(), pkg.clone());
+                sys_paths.push(entry.apk_path.clone());
+            }
+        }
+
+        for chunk in data_dirs.chunks(75) {
+            let mut args: Vec<&str> = Vec::with_capacity(chunk.len() + 2);
+            args.push("du");
+            args.push("-sk");
+            for d in chunk {
+                args.push(d.as_str());
+            }
+            let out = self.shell_lossy(serial, &args);
+            for (dir, bytes) in parse_du_sk_output(&out) {
+                if let Some(pkg) = dir_to_pkg.get(&dir)
+                    && let Some(entry) = map.get_mut(pkg)
+                {
+                    entry.apk_size_bytes = bytes;
+                }
+            }
+        }
+
+        for chunk in sys_paths.chunks(75) {
+            let mut args: Vec<&str> = Vec::with_capacity(chunk.len() + 3);
+            args.push("stat");
+            args.push("-c");
+            args.push("%s %n");
+            for p in chunk {
+                args.push(p.as_str());
+            }
+            let out = self.shell_lossy(serial, &args);
+            for (path, bytes) in parse_stat_bytes_output(&out) {
+                if let Some(pkg) = sys_path_to_pkg.get(&path)
+                    && let Some(entry) = map.get_mut(pkg)
+                    && entry.apk_size_bytes == 0
+                {
+                    entry.apk_size_bytes = bytes;
+                }
+            }
         }
     }
 
@@ -823,6 +908,7 @@ impl AdbClient {
                         is_system: false,
                         restored: true,
                         backup_apk_dir: rec.backup_apk_dir.clone(),
+                        size_bytes: rec.size_bytes,
                     };
                 }
 
@@ -849,6 +935,7 @@ impl AdbClient {
                             is_system: false,
                             restored: ok,
                             backup_apk_dir: rec.backup_apk_dir.clone(),
+                            size_bytes: rec.size_bytes,
                         }
                     }
                     Err(e) => ActionResultRecord {
@@ -860,6 +947,7 @@ impl AdbClient {
                         is_system: false,
                         restored: false,
                         backup_apk_dir: rec.backup_apk_dir.clone(),
+                        size_bytes: rec.size_bytes,
                     },
                 };
             }
@@ -868,6 +956,7 @@ impl AdbClient {
         let dummy = PackageEntry {
             package_name: rec.package_name.clone(),
             apk_path: String::new(),
+            apk_size_bytes: rec.size_bytes,
             is_system: rec.is_system,
             is_installed_u0: false,
             is_disabled: rec.action == DebloatAction::Disable,
@@ -1290,6 +1379,47 @@ fn enrich_from_usagestats(usage: &str, map: &mut BTreeMap<String, PackageEntry>)
     }
 }
 
+fn is_safe_shell_path(p: &str) -> bool {
+    !p.is_empty()
+        && p.starts_with('/')
+        && !p.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '$' | '`' | '\\')
+        })
+}
+
+pub fn parse_du_sk_output(output: &str) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        if let (Some(kb_str), Some(path_part)) = (parts.next(), parts.next())
+            && let Ok(kb) = kb_str.trim().parse::<u64>()
+        {
+            let path = path_part.trim();
+            if !path.is_empty() {
+                map.insert(path.to_string(), kb.saturating_mul(1024));
+            }
+        }
+    }
+    map
+}
+
+pub fn parse_stat_bytes_output(output: &str) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some((size_str, path_part)) = trimmed.split_once(' ')
+            && let Ok(bytes) = size_str.trim().parse::<u64>()
+        {
+            let path = path_part.trim();
+            if !path.is_empty() {
+                map.insert(path.to_string(), bytes);
+            }
+        }
+    }
+    map
+}
+
 fn extract_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let idx = line.find(key)?;
     line[idx + key.len()..].split_whitespace().next()
@@ -1336,5 +1466,28 @@ mod tests {
         let p2 = HashMap::new();
         let (fl2, _) = detect_os_flavor(&p2, "Infinix", "X6833-V123");
         assert_eq!(fl2, OsFlavor::Transsion);
+    }
+
+    #[test]
+    fn parses_du_sk_and_stat_apk_sizes() {
+        let du_out = "114479\t/data/app/~~abc==/com.demo.game-xyz==\n908532\t/data/app/~~def==/com.big.app-123==\n";
+        let du_map = parse_du_sk_output(du_out);
+        assert_eq!(
+            du_map.get("/data/app/~~abc==/com.demo.game-xyz=="),
+            Some(&(114479 * 1024))
+        );
+        assert_eq!(
+            du_map.get("/data/app/~~def==/com.big.app-123=="),
+            Some(&(908532 * 1024))
+        );
+
+        let stat_out = "42543297 /product/app/MiBrowser/MiBrowser.apk\n";
+        let stat_map = parse_stat_bytes_output(stat_out);
+        assert_eq!(
+            stat_map.get("/product/app/MiBrowser/MiBrowser.apk"),
+            Some(&42543297)
+        );
+        assert_eq!(crate::models::format_bytes(42543297), "40.6 MB");
+        assert_eq!(crate::models::format_bytes(0), "—");
     }
 }

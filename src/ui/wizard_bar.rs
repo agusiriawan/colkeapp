@@ -1,6 +1,6 @@
 use crate::app::{ActiveTab, ColkeApp, PendingActionModal};
 use crate::i18n::{Language, tr};
-use crate::models::{AdbConnectionState, CompatibilityStatus, DebloatAction};
+use crate::models::{AdbConnectionState, CompatibilityStatus, DebloatAction, format_bytes};
 use crate::ui::{ThemeColors, badge, paint_step_circle, primary_button, status_dot};
 use egui::{CornerRadius, Frame, Margin, Pos2, RichText, Stroke, Ui, Vec2};
 
@@ -672,6 +672,23 @@ fn render_step_guidance(
                 {
                     app.show_wireless_modal = true;
                 }
+
+                if (step.index == 1 || step.index == 2)
+                    && ui
+                        .button(tr(lang, "Panduan USB per Brand", "USB Guide by Brand"))
+                        .clicked()
+                {
+                    app.show_usb_guide_modal = true;
+                }
+            }
+
+            if (step.index == 1 || step.index == 2)
+                && ready_to_debloat
+                && ui
+                    .button(tr(lang, "Panduan USB per Brand", "USB Guide"))
+                    .clicked()
+            {
+                app.show_usb_guide_modal = true;
             }
 
             if step.index == 3
@@ -709,8 +726,13 @@ fn render_quick_debloat_launchpad(
     };
     app.wizard_preset_id = preset.id.clone();
 
-    let matched_names = app.cached_preset_matches(&preset.id);
+    let matched_names = app.wizard_selected_preset_matches();
     let match_count = matched_names.len();
+    let matched_bytes: u64 = matched_names
+        .iter()
+        .filter_map(|name| app.packages.iter().find(|p| &p.package_name == name))
+        .map(|p| p.apk_size_bytes)
+        .sum();
     let busy = app.is_busy();
 
     ui.horizontal_wrapped(|ui| {
@@ -740,6 +762,15 @@ fn render_quick_debloat_launchpad(
             });
         if let Some(id) = new_preset_id {
             app.wizard_preset_id = id;
+        }
+
+        if matched_bytes > 0 {
+            badge(
+                ui,
+                &format!("~{}", format_bytes(matched_bytes)),
+                c.amber,
+                c.amber_bg,
+            );
         }
 
         ui.checkbox(&mut app.dry_run, "Dry Run").on_hover_text(tr(

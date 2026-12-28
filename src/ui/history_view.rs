@@ -1,10 +1,11 @@
 use crate::adb::{collect_apk_files, reveal_in_file_manager};
-use crate::app::ColkeApp;
+use crate::app::{ActiveTab, ColkeApp, PackageFilter};
 use crate::history::{history_dir, write_device_report};
 use crate::i18n::tr;
-use crate::models::{ActionResultRecord, DebloatAction};
+use crate::models::{ActionResultRecord, DebloatAction, format_bytes};
 use crate::ui::{badge, card_frame, kpi_card, primary_button, status_dot, subtle_card_frame};
 use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
@@ -41,8 +42,66 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 let _ = std::fs::create_dir_all(&dir);
                 reveal_in_file_manager(&dir, false);
             }
+            if ui
+                .button(tr(lang, "Import Backup (.zip)", "Import Backup (.zip)"))
+                .clicked()
+            {
+                app.show_import_backup_bar = !app.show_import_backup_bar;
+            }
+            if ui
+                .button(tr(lang, "Export Full Backup (.zip)", "Export Backup (.zip)"))
+                .on_hover_text(tr(
+                    lang,
+                    "Backup history.json, settings, custom preset, dan seluruh folder apk_backups ke 1 file ZIP.",
+                    "Archive history.json, settings, custom presets, and apk_backups into a portable ZIP.",
+                ))
+                .clicked()
+            {
+                app.export_full_backup_now();
+            }
         });
     });
+
+    if app.show_import_backup_bar {
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(c.bg_card)
+            .stroke(Stroke::new(1.0, c.accent))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Path file ColkeApp_Backup_*.zip:",
+                            "Path to ColkeApp_Backup_*.zip:",
+                        ))
+                        .size(12.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.import_backup_path)
+                            .desired_width(360.0)
+                            .hint_text("/Users/.../ColkeApp_Backup_20261228.zip"),
+                    );
+                    let can_imp = !app.import_backup_path.trim().is_empty();
+                    if primary_button(
+                        ui,
+                        &c,
+                        tr(lang, "Impor ZIP", "Import ZIP"),
+                        can_imp,
+                        c.accent_btn,
+                    )
+                    .clicked()
+                    {
+                        app.import_full_backup_from_input();
+                    }
+                    if ui.button(tr(lang, "Batal", "Cancel")).clicked() {
+                        app.show_import_backup_bar = false;
+                    }
+                });
+            });
+    }
 
     ui.add_space(10.0);
 
@@ -91,6 +150,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let mut restore_requests: Vec<(String, ActionResultRecord)> = Vec::new();
     let mut restore_all_request: Option<(String, Vec<ActionResultRecord>)> = None;
     let mut export_serial: Option<String> = None;
+    let mut select_in_packages: Vec<String> = Vec::new();
 
     ui.horizontal_top(|ui| {
         // Left Master List
@@ -300,6 +360,155 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                     ui.add_space(10.0);
 
+                    // Snapshot Diff (Before vs Now) — compares initial snapshot vs live connected packages
+                    if is_online && !dev.initial_packages_snapshot.is_empty() && !app.packages.is_empty() {
+                        let initial_set: HashSet<&str> = dev
+                            .initial_packages_snapshot
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect();
+                        let current_set: HashSet<&str> = app
+                            .packages
+                            .iter()
+                            .filter(|p| p.is_installed_u0)
+                            .map(|p| p.package_name.as_str())
+                            .collect();
+
+                        let newly_installed: Vec<_> = app
+                            .packages
+                            .iter()
+                            .filter(|p| p.is_installed_u0 && !initial_set.contains(p.package_name.as_str()))
+                            .collect();
+                        let removed_since_initial: Vec<&String> = dev
+                            .initial_packages_snapshot
+                            .iter()
+                            .filter(|pkg| !current_set.contains(pkg.as_str()))
+                            .collect();
+
+                        card_frame(&c).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Snapshot Diff (Sebelum vs Sekarang)",
+                                        "Snapshot Diff (Before vs Now)",
+                                    ))
+                                    .size(14.5)
+                                    .strong(),
+                                );
+                                badge(
+                                    ui,
+                                    &format!("+{} {}", newly_installed.len(), tr(lang, "Baru", "New")),
+                                    if newly_installed.is_empty() { c.green } else { c.amber },
+                                    if newly_installed.is_empty() { c.green_bg } else { c.amber_bg },
+                                );
+                                badge(
+                                    ui,
+                                    &format!("-{} {}", removed_since_initial.len(), tr(lang, "Terhapus", "Removed")),
+                                    c.accent,
+                                    c.blue_bg,
+                                );
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let selectable_new: Vec<String> = newly_installed
+                                        .iter()
+                                        .filter(|p| !p.effective_safety().is_blocked())
+                                        .map(|p| p.package_name.clone())
+                                        .collect();
+                                    if !selectable_new.is_empty()
+                                        && ui
+                                            .button(format!(
+                                                "{} ({})",
+                                                tr(lang, "Pilih Semua Baru di Packages", "Select New in Packages"),
+                                                selectable_new.len()
+                                            ))
+                                            .clicked()
+                                    {
+                                        select_in_packages = selectable_new;
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            if newly_installed.is_empty() && removed_since_initial.is_empty() {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Tidak ada aplikasi baru yang terinstal diam-diam sejak snapshot awal.",
+                                        "No newly installed apps detected since the initial device snapshot.",
+                                    ))
+                                    .size(12.0)
+                                    .color(c.muted),
+                                );
+                            } else if !newly_installed.is_empty() {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Aplikasi baru sejak scan pertama (cek apakah ada game auto-install diam-diam):",
+                                        "Apps installed since first scan (check for silent auto-installed games/bloat):",
+                                    ))
+                                    .size(11.5)
+                                    .color(c.text_secondary),
+                                );
+                                ui.add_space(4.0);
+                                for p in newly_installed.iter().take(12) {
+                                    subtle_card_frame(&c).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            badge(ui, "+NEW", c.amber, c.amber_bg);
+                                            ui.label(RichText::new(p.display_label()).strong().size(12.0));
+                                            ui.label(
+                                                RichText::new(&p.package_name)
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(c.muted),
+                                            );
+                                            if p.apk_size_bytes > 0 {
+                                                badge(
+                                                    ui,
+                                                    &format_bytes(p.apk_size_bytes),
+                                                    c.text_secondary,
+                                                    c.bg_card,
+                                                );
+                                            }
+                                            if p.is_game_detected() {
+                                                badge(ui, "GAME", c.red, c.red_bg);
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if !p.effective_safety().is_blocked()
+                                                        && ui
+                                                            .small_button(tr(
+                                                                lang,
+                                                                "Pilih →",
+                                                                "Select →",
+                                                            ))
+                                                            .clicked()
+                                                    {
+                                                        select_in_packages
+                                                            .push(p.package_name.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(3.0);
+                                }
+                                if newly_installed.len() > 12 {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "+{} {}...",
+                                            newly_installed.len() - 12,
+                                            tr(lang, "paket baru lainnya", "more new packages")
+                                        ))
+                                        .size(11.0)
+                                        .color(c.muted),
+                                    );
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+
                     card_frame(&c).show(ui, |ui| {
                         ui.label(
                             RichText::new(format!(
@@ -345,6 +554,14 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                                 );
                                                 if has_apk_backup {
                                                     badge(ui, "APK Backup", c.green, c.green_bg);
+                                                }
+                                                if rec.size_bytes > 0 {
+                                                    badge(
+                                                        ui,
+                                                        &format_bytes(rec.size_bytes),
+                                                        c.text_secondary,
+                                                        c.bg_card,
+                                                    );
                                                 }
                                             });
                                             ui.label(
@@ -495,6 +712,15 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 app.toast = Some((e, c.red));
             }
         }
+    }
+
+    if !select_in_packages.is_empty() {
+        app.selected_packages.clear();
+        for p in select_in_packages {
+            app.selected_packages.insert(p);
+        }
+        app.package_filter = PackageFilter::Selected;
+        app.active_tab = ActiveTab::Packages;
     }
 
     if let Some((serial, items)) = restore_all_request {

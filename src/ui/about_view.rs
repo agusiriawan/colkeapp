@@ -141,6 +141,44 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.2.0",
+        date: "2026-12-28",
+        headline_id: "Panduan USB per Brand, Ukuran APK & Ruang Dibebaskan, Snapshot Diff & Full Backup ZIP",
+        headline_en: "Per-Brand USB Guide, APK Size & Space Freed, Snapshot Diff & Full ZIP Backup",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Modal 'Panduan USB Debugging per Brand' langsung di Wizard Step 2/3 (Xiaomi/HyperOS, Samsung, Oppo/Realme, Vivo/iQOO, Infinix/Tecno/Itel, Pixel + tips driver Windows).",
+                text_en: "Interactive 'USB Debugging Guide by Brand' modal inside Wizard Steps 2/3 (Xiaomi/HyperOS, Samsung, Oppo/Realme, Vivo/iQOO, Infinix/Tecno/Itel, Pixel + Windows USB driver tips).",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Kolom Ukuran APK (MB/GB) & sortir 'Terbesar' di tab Packages, estimasi ruang dibebaskan di modal Ringkasan Debloat, serta badge ukuran pada Quick Wizard.",
+                text_en: "APK Size column (MB/GB) & 'Largest Size' sort in Packages, estimated space freed KPI in Debloat Complete summary, and size badge in Quick Wizard.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Snapshot Diff (Sebelum vs Sekarang) di tab History untuk mendeteksi aplikasi/game baru yang terinstal diam-diam lengkap dengan 1-klik 'Pilih di Packages'.",
+                text_en: "Snapshot Diff (Before vs Now) card in History to spot newly auto-installed apps/games since initial scan with 1-click 'Select in Packages'.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Export & Import Full Backup (.zip) yang mengarsipkan history.json, settings, custom preset, dan seluruh folder backup .apk secara aman.",
+                text_en: "Portable Full Backup Export & Import (.zip) archiving history.json, settings, custom presets, and all backed-up .apk folders safely.",
+            },
+            ChangelogItem {
+                tag: "SECURITY",
+                kind: ChangeKind::Security,
+                text_id: "Otomatis menghasilkan SHA256SUMS.txt pada setiap GitHub Release serta koleksi preset komunitas siap-impor di folder community-presets/.",
+                text_en: "Automated SHA256SUMS.txt checksum generation on every GitHub Release plus curated ready-to-import presets in community-presets/.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.1.0",
         date: "2026-12-28",
         headline_id: "About & Credits, Supported Devices Matrix, In-App Changelog & Cek Update",
