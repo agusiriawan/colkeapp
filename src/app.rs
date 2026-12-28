@@ -1769,48 +1769,57 @@ impl ColkeApp {
                                 .strong()
                                 .color(c.amber),
                             );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {}",
-                                    tr(
-                                        lang,
-                                        "Aplikasi berikut tercatat sering Anda buka",
-                                        "These apps were actively launched on this device"
-                                    ),
-                                    active_used_warnings.join(", ")
-                                ))
-                                .size(12.0),
-                            );
+                            ScrollArea::vertical()
+                                .id_salt("confirm_warn_scroll")
+                                .max_height(64.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}: {}",
+                                            tr(
+                                                lang,
+                                                "Aplikasi berikut tercatat sering Anda buka",
+                                                "These apps were actively launched on this device"
+                                            ),
+                                            active_used_warnings.join(", ")
+                                        ))
+                                        .size(12.0),
+                                    );
+                                });
                         });
                 }
 
                 ui.add_space(8.0);
+                let list_max_h = (ctx.content_rect().height() * 0.34).clamp(110.0, 220.0);
                 Frame::new()
                     .fill(c.bg_card_alt)
                     .stroke(Stroke::new(1.0, c.border))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                            for pkg_name in &modal.packages {
-                                let label = self
-                                    .packages
-                                    .iter()
-                                    .find(|p| &p.package_name == pkg_name)
-                                    .map(|p| p.display_label())
-                                    .unwrap_or_else(|| pkg_name.clone());
-                                ui.horizontal(|ui| {
-                                    status_dot(ui, c.accent, 2.5);
-                                    ui.label(RichText::new(label).strong().size(12.5));
-                                    ui.label(
-                                        RichText::new(pkg_name)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(c.muted),
-                                    );
-                                });
-                            }
-                        });
+                        ScrollArea::vertical()
+                            .id_salt("confirm_pkg_list_scroll")
+                            .max_height(list_max_h)
+                            .show(ui, |ui| {
+                                for pkg_name in &modal.packages {
+                                    let label = self
+                                        .packages
+                                        .iter()
+                                        .find(|p| &p.package_name == pkg_name)
+                                        .map(|p| p.display_label())
+                                        .unwrap_or_else(|| pkg_name.clone());
+                                    ui.horizontal(|ui| {
+                                        status_dot(ui, c.accent, 2.5);
+                                        ui.label(RichText::new(label).strong().size(12.5));
+                                        ui.label(
+                                            RichText::new(pkg_name)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(c.muted),
+                                        );
+                                    });
+                                }
+                            });
                     });
 
                 ui.add_space(10.0);
@@ -2482,13 +2491,17 @@ impl ColkeApp {
                     ui.add_space(8.0);
                 }
 
+                let media_list_h = (ctx.content_rect().height() * 0.34).clamp(110.0, 210.0);
                 Frame::new()
                     .fill(c.bg_card_alt)
                     .stroke(Stroke::new(1.0, c.border))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("confirm_media_list_scroll")
+                            .max_height(media_list_h)
+                            .show(ui, |ui| {
                             for f in &modal.files {
                                 ui.horizontal(|ui| {
                                     status_dot(ui, c.amber, 2.5);

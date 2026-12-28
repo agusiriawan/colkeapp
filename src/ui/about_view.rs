@@ -142,6 +142,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.3.1",
+        date: "2026-12-28",
+        headline_id: "Perbaikan Bar Tombol Eksekusi Antrean Debloat & Tools agar Selalu Terlihat",
+        headline_en: "Fixed Pinned Action Bar Layout in Debloat Queue, Tools & Confirmation Modals",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Bar tombol eksekusi bawah di halaman Packages & Antrean Terpilih (Debloat Terpilih, Disable, Restore, + Preset) kini di-pin permanen sehingga tidak lagi terpotong atau hilang saat banyak aplikasi dipilih.",
+                text_en: "Bottom execution bar in Packages & Selected Queue (Debloat Selected, Disable, Restore, + Preset) is now permanently docked so buttons never clip off-screen when many packages are queued.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Layout docking bawah yang sama diterapkan pada menu Tools (Cache Cleaner, Memory Cleaner, Media Terbesar) serta dukungan wrap otomatis di jendela sempit.",
+                text_en: "Applied the same pinned bottom action bar layout to Tools (Cache, Memory, and Largest Media Cleaner) with responsive wrapping on narrower windows.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Modal konfirmasi Debloat & Hapus Media kini memiliki batas tinggi scroll dinamis (termasuk daftar peringatan pemakaian aktif) agar tombol Eksekusi Sekarang selalu mudah diakses.",
+                text_en: "Debloat & Media confirmation modals now dynamically bound list and active-usage warning scroll heights so the Execute Now button always stays reachable.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.3.0",
         date: "2026-12-28",
         headline_id: "Menu Tools Baru: Cache Cleaner, Memory Cleaner (RAM) & Media Terbesar Cleaner",

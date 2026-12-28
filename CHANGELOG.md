@@ -2,6 +2,16 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.3.1] - 2026-12-28
+
+### Fixed
+- **Pinned Bottom Execution Bar in Packages & Selected Queue (`src/ui/packages_view.rs`)**: Docked the bottom action bar (`Debloat Selected`, `Disable`, `Restore`, `+ Preset`, `Reset`, `Dry Run`, `APK Backup`) permanently via `egui::Panel::bottom` before rendering the scrollable package table inside `CentralPanel`, with responsive 2-row wrapping on narrower windows — fixing clipped/missing action buttons when many packages are listed or queued.
+- **Pinned Bottom Action Bars in Tools (`src/ui/tools_view.rs`)**: Applied the same `Panel::bottom` + `CentralPanel` layout to **Cache Cleaner**, **Memory Cleaner**, and **Largest Media Cleaner** tables so bottom controls stay 100% visible at any window size.
+- **Confirmation Modal Height Guard (`src/app.rs`)**: Added dynamic scroll bounds for long package/media queues and scrollable *Active Usage Warning* boxes so modal `Execute Now` buttons never overflow off-screen.
+
+### Updated
+- Refreshed studio UI screenshots (`docs/screenshots/overview.png`, `packages.png`, `tools.png`) and README showcase.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

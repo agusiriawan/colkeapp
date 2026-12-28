@@ -543,230 +543,262 @@ fn render_cache_cleaner(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
         .collect();
     let sel_bytes: u64 = selected_targets.iter().map(|(_, s)| *s).sum();
 
-    let table_h = (ui.available_height() - 62.0).max(160.0);
-
-    Frame::new()
-        .fill(c.bg_card_alt)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(8))
+    // Pin bottom Cache action bar FIRST so it never clips off-screen
+    egui::Panel::bottom("tools_cache_action_bar")
+        .resizable(false)
+        .show_separator_line(false)
+        .default_size(56.0)
+        .frame(Frame::NONE.inner_margin(Margin {
+            top: 8,
+            ..Margin::ZERO
+        }))
         .show(ui, |ui| {
-            if app.cache_report.is_none() {
-                ui.set_min_height(table_h);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(34.0);
-                    tool_icon(ui, ToolIconKind::Cache, 50.0, c.green, c.green_bg, true);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Memindai Folder Cache Eksternal & Thumbnails",
-                            "Inspect External Cache & Thumbnails Folders",
-                        ))
-                        .size(14.5)
-                        .strong(),
-                    );
-                    ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Mendeteksi cache di /sdcard/Android/data/*/cache, .thumbnails, dan log sistem.",
-                            "Detects caches in /sdcard/Android/data/*/cache, .thumbnails, and system logs.",
-                        ))
-                        .size(12.0)
-                        .color(c.muted),
-                    );
-                    ui.add_space(12.0);
-                    if primary_button(
-                        ui,
-                        c,
-                        tr(lang, "Mulai Scan Cache Eksternal", "Start External Cache Scan"),
-                        !busy,
-                        c.accent_btn,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_scan_caches();
-                    }
-                });
-            } else if entries.is_empty() {
-                ui.set_min_height(table_h);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    badge(ui, tr(lang, "BERSIH", "CLEAN"), c.green, c.green_bg);
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Tidak ditemukan folder cache eksternal besar pada penyimpanan perangkat.",
-                            "No large external cache folders found on device storage.",
-                        ))
-                        .color(c.text_secondary),
-                    );
-                });
-            } else {
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .min_scrolled_height(table_h)
-                    .max_scroll_height(table_h)
-                    .column(Column::exact(36.0))
-                    .column(Column::remainder().at_least(280.0))
-                    .column(Column::initial(155.0).at_least(120.0))
-                    .column(Column::initial(105.0).at_least(86.0))
-                    .header(26.0, |mut header| {
-                        header.col(|ui| {
-                            ui.label(RichText::new("✓").size(11.0).color(c.muted));
+            Frame::new()
+                .fill(c.bg_card)
+                .stroke(Stroke::new(
+                    if !selected_targets.is_empty() {
+                        1.3
+                    } else {
+                        1.0
+                    },
+                    if !selected_targets.is_empty() {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                ))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !entries.is_empty(),
+                                egui::Button::new(tr(lang, "Pilih Semua", "Select All")),
+                            )
+                            .clicked()
+                        {
+                            for e in &entries {
+                                app.selected_cache_paths.insert(e.path.clone());
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !app.selected_cache_paths.is_empty(),
+                                egui::Button::new("Reset"),
+                            )
+                            .clicked()
+                        {
+                            app.selected_cache_paths.clear();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut app.dry_run, "Dry Run");
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_clean = !busy && !selected_targets.is_empty();
+                            let btn_lbl = if app.dry_run {
+                                format!(
+                                    "{} ({} • ~{})",
+                                    tr(lang, "Simulasi Hapus Cache", "Simulate Clean"),
+                                    selected_targets.len(),
+                                    format_bytes(sel_bytes)
+                                )
+                            } else {
+                                format!(
+                                    "{} ({} • ~{})",
+                                    tr(lang, "Hapus Cache Terpilih", "Clean Selected Cache"),
+                                    selected_targets.len(),
+                                    format_bytes(sel_bytes)
+                                )
+                            };
+                            if primary_button(
+                                ui,
+                                c,
+                                &btn_lbl,
+                                can_clean,
+                                if app.dry_run {
+                                    c.accent_btn
+                                } else {
+                                    c.danger_btn
+                                },
+                            )
+                            .clicked()
+                            {
+                                app.trigger_clean_external_caches(selected_targets.clone());
+                            }
                         });
-                        header.col(|ui| {
-                            let scanned_tag = app
-                                .cache_report
-                                .as_ref()
-                                .map(|r| format!("  •  {}", r.scanned_at))
-                                .unwrap_or_default();
+                    });
+                });
+        });
+
+    egui::CentralPanel::default()
+        .frame(Frame::NONE)
+        .show(ui, |ui| {
+            let table_h = (ui.available_height() - 44.0).max(80.0);
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    if app.cache_report.is_none() {
+                        ui.set_min_height(table_h);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(28.0);
+                            tool_icon(ui, ToolIconKind::Cache, 50.0, c.green, c.green_bg, true);
+                            ui.add_space(10.0);
                             ui.label(
-                                RichText::new(format!(
-                                    "{} ({}){scanned_tag}",
-                                    tr(lang, "Folder Cache Eksternal", "External Cache Folder"),
-                                    entries.len()
+                                RichText::new(tr(
+                                    lang,
+                                    "Memindai Folder Cache Eksternal & Thumbnails",
+                                    "Inspect External Cache & Thumbnails Folders",
                                 ))
-                                .size(11.5)
-                                .strong()
+                                .size(14.5)
+                                .strong(),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Mendeteksi cache di /sdcard/Android/data/*/cache, .thumbnails, dan log sistem.",
+                                    "Detects caches in /sdcard/Android/data/*/cache, .thumbnails, and system logs.",
+                                ))
+                                .size(12.0)
+                                .color(c.muted),
+                            );
+                            ui.add_space(12.0);
+                            if primary_button(
+                                ui,
+                                c,
+                                tr(
+                                    lang,
+                                    "Mulai Scan Cache Eksternal",
+                                    "Start External Cache Scan",
+                                ),
+                                !busy,
+                                c.accent_btn,
+                            )
+                            .clicked()
+                            {
+                                app.trigger_scan_caches();
+                            }
+                        });
+                    } else if entries.is_empty() {
+                        ui.set_min_height(table_h);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(34.0);
+                            badge(ui, tr(lang, "BERSIH", "CLEAN"), c.green, c.green_bg);
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Tidak ditemukan folder cache eksternal besar pada penyimpanan perangkat.",
+                                    "No large external cache folders found on device storage.",
+                                ))
                                 .color(c.text_secondary),
                             );
                         });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Kategori", "Category"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Ukuran", "Size"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                    })
-                    .body(|body| {
-                        body.rows(42.0, entries.len(), |mut row| {
-                            let item = &entries[row.index()];
-                            row.col(|ui| {
-                                let mut chk = app.selected_cache_paths.contains(&item.path);
-                                if ui.checkbox(&mut chk, "").changed() {
-                                    if chk {
-                                        app.selected_cache_paths.insert(item.path.clone());
-                                    } else {
-                                        app.selected_cache_paths.remove(&item.path);
-                                    }
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&item.label).strong().size(12.5));
+                    } else {
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .min_scrolled_height(table_h)
+                            .max_scroll_height(table_h)
+                            .column(Column::exact(36.0))
+                            .column(Column::remainder().at_least(280.0))
+                            .column(Column::initial(155.0).at_least(120.0))
+                            .column(Column::initial(105.0).at_least(86.0))
+                            .header(26.0, |mut header| {
+                                header.col(|ui| {
+                                    ui.label(RichText::new("✓").size(11.0).color(c.muted));
+                                });
+                                header.col(|ui| {
+                                    let scanned_tag = app
+                                        .cache_report
+                                        .as_ref()
+                                        .map(|r| format!("  •  {}", r.scanned_at))
+                                        .unwrap_or_default();
                                     ui.label(
-                                        RichText::new(&item.path)
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(c.muted),
+                                        RichText::new(format!(
+                                            "{} ({}){scanned_tag}",
+                                            tr(
+                                                lang,
+                                                "Folder Cache Eksternal",
+                                                "External Cache Folder"
+                                            ),
+                                            entries.len()
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(c.text_secondary),
                                     );
                                 });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Kategori", "Category"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Ukuran", "Size"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                            })
+                            .body(|body| {
+                                body.rows(42.0, entries.len(), |mut row| {
+                                    let item = &entries[row.index()];
+                                    row.col(|ui| {
+                                        let mut chk = app.selected_cache_paths.contains(&item.path);
+                                        if ui.checkbox(&mut chk, "").changed() {
+                                            if chk {
+                                                app.selected_cache_paths.insert(item.path.clone());
+                                            } else {
+                                                app.selected_cache_paths.remove(&item.path);
+                                            }
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&item.label).strong().size(12.5),
+                                            );
+                                            ui.label(
+                                                RichText::new(&item.path)
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(c.muted),
+                                            );
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        badge(ui, &item.category, c.accent, c.blue_bg);
+                                    });
+                                    row.col(|ui| {
+                                        let col = if item.size_bytes >= 50 * 1024 * 1024 {
+                                            c.red
+                                        } else if item.size_bytes >= 10 * 1024 * 1024 {
+                                            c.amber
+                                        } else {
+                                            c.text_secondary
+                                        };
+                                        ui.label(
+                                            RichText::new(format_bytes(item.size_bytes))
+                                                .strong()
+                                                .size(12.0)
+                                                .color(col),
+                                        );
+                                    });
+                                });
                             });
-                            row.col(|ui| {
-                                badge(ui, &item.category, c.accent, c.blue_bg);
-                            });
-                            row.col(|ui| {
-                                let col = if item.size_bytes >= 50 * 1024 * 1024 {
-                                    c.red
-                                } else if item.size_bytes >= 10 * 1024 * 1024 {
-                                    c.amber
-                                } else {
-                                    c.text_secondary
-                                };
-                                ui.label(
-                                    RichText::new(format_bytes(item.size_bytes))
-                                        .strong()
-                                        .size(12.0)
-                                        .color(col),
-                                );
-                            });
-                        });
-                    });
-            }
-        });
-
-    ui.add_space(6.0);
-
-    // Bottom Cache action bar
-    Frame::new()
-        .fill(c.bg_card)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !entries.is_empty(),
-                        egui::Button::new(tr(lang, "Pilih Semua", "Select All")),
-                    )
-                    .clicked()
-                {
-                    for e in &entries {
-                        app.selected_cache_paths.insert(e.path.clone());
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !app.selected_cache_paths.is_empty(),
-                        egui::Button::new("Reset"),
-                    )
-                    .clicked()
-                {
-                    app.selected_cache_paths.clear();
-                }
-                ui.separator();
-                ui.checkbox(&mut app.dry_run, "Dry Run");
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_clean = !busy && !selected_targets.is_empty();
-                    let btn_lbl = if app.dry_run {
-                        format!(
-                            "{} ({} • ~{})",
-                            tr(lang, "Simulasi Hapus Cache", "Simulate Clean"),
-                            selected_targets.len(),
-                            format_bytes(sel_bytes)
-                        )
-                    } else {
-                        format!(
-                            "{} ({} • ~{})",
-                            tr(lang, "Hapus Cache Terpilih", "Clean Selected Cache"),
-                            selected_targets.len(),
-                            format_bytes(sel_bytes)
-                        )
-                    };
-                    if primary_button(
-                        ui,
-                        c,
-                        &btn_lbl,
-                        can_clean,
-                        if app.dry_run {
-                            c.accent_btn
-                        } else {
-                            c.danger_btn
-                        },
-                    )
-                    .clicked()
-                    {
-                        app.trigger_clean_external_caches(selected_targets);
                     }
                 });
-            });
         });
 }
 
@@ -902,254 +934,291 @@ fn render_memory_cleaner(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang:
         .sum();
     let mut single_stop: Option<String> = None;
 
-    let table_h = (ui.available_height() - 62.0).max(160.0);
-
-    Frame::new()
-        .fill(c.bg_card_alt)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(8))
+    // Pin bottom RAM action bar FIRST so it is always visible
+    egui::Panel::bottom("tools_memory_action_bar")
+        .resizable(false)
+        .show_separator_line(false)
+        .default_size(56.0)
+        .frame(Frame::NONE.inner_margin(Margin {
+            top: 8,
+            ..Margin::ZERO
+        }))
         .show(ui, |ui| {
-            if app.memory_report.is_none() {
-                ui.set_min_height(table_h);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(34.0);
-                    tool_icon(ui, ToolIconKind::Memory, 50.0, c.accent, c.blue_bg, true);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Analisis Pemakaian RAM & Proses Aktif",
-                            "Live RAM & Active Process Analyzer",
-                        ))
-                        .size(14.5)
-                        .strong(),
-                    );
-                    ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Klik 'Mulai Scan RAM' untuk melihat aplikasi pemakan memori terberat dan force-stop secara selektif.",
-                            "Click 'Start RAM Scan' to inspect top memory-heavy apps and force-stop selectively.",
-                        ))
-                        .size(12.0)
-                        .color(c.muted),
-                    );
-                    ui.add_space(12.0);
-                    if primary_button(
-                        ui,
-                        c,
-                        tr(lang, "Mulai Scan RAM", "Start RAM Scan"),
-                        !busy,
-                        c.accent_btn,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_scan_memory();
-                    }
-                });
-            } else {
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .min_scrolled_height(table_h)
-                    .max_scroll_height(table_h)
-                    .column(Column::exact(44.0))
-                    .column(Column::remainder().at_least(250.0))
-                    .column(Column::initial(82.0).at_least(68.0))
-                    .column(Column::initial(112.0).at_least(90.0))
-                    .column(Column::initial(115.0).at_least(95.0))
-                    .column(Column::initial(96.0).at_least(80.0))
-                    .header(26.0, |mut header| {
-                        header.col(|ui| {
-                            ui.label(RichText::new("✓").size(11.0).color(c.muted));
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} ({})",
-                                    tr(lang, "Proses / Aplikasi Aktif", "Running App / Process"),
-                                    procs.len()
-                                ))
-                                .size(11.5)
-                                .strong()
-                                .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Proses", "Procs"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new("RAM (RSS)")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Tipe", "Type"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Aksi", "Action"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                    })
-                    .body(|body| {
-                        body.rows(42.0, procs.len(), |mut row| {
-                            let proc = &procs[row.index()];
-                            row.col(|ui| {
-                                if proc.is_system_protected {
-                                    ui.label(RichText::new("LOCK").size(9.5).strong().color(c.red));
-                                } else {
-                                    let mut chk =
-                                        app.selected_memory_pkgs.contains(&proc.package_name);
-                                    if ui.checkbox(&mut chk, "").changed() {
-                                        if chk {
-                                            app.selected_memory_pkgs
-                                                .insert(proc.package_name.clone());
-                                        } else {
-                                            app.selected_memory_pkgs.remove(&proc.package_name);
-                                        }
-                                    }
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&proc.label).strong().size(12.5));
-                                    ui.label(
-                                        RichText::new(&proc.package_name)
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(c.muted),
-                                    );
-                                });
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{}x", proc.process_count))
-                                        .size(11.5)
-                                        .color(c.muted),
-                                );
-                            });
-                            row.col(|ui| {
-                                let bytes = proc.rss_kb * 1024;
-                                let col = if bytes >= 250 * 1024 * 1024 {
-                                    c.red
-                                } else if bytes >= 120 * 1024 * 1024 {
-                                    c.amber
-                                } else {
-                                    c.text_secondary
-                                };
-                                ui.label(
-                                    RichText::new(format_bytes(bytes))
-                                        .strong()
-                                        .size(12.0)
-                                        .color(col),
-                                );
-                            });
-                            row.col(|ui| {
-                                if proc.is_system_protected {
-                                    badge(ui, "System Core", c.red, c.red_bg);
-                                } else if proc.is_third_party {
-                                    badge(ui, "User App", c.accent, c.blue_bg);
-                                } else {
-                                    badge(ui, "System App", c.muted, c.bg_card);
-                                }
-                            });
-                            row.col(|ui| {
-                                if !proc.is_system_protected
-                                    && ui
-                                        .add_enabled(!busy, egui::Button::new("Force Stop").small())
-                                        .clicked()
+            Frame::new()
+                .fill(c.bg_card)
+                .stroke(Stroke::new(
+                    if !selected_pkgs.is_empty() { 1.3 } else { 1.0 },
+                    if !selected_pkgs.is_empty() {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                ))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !procs.is_empty(),
+                                egui::Button::new(tr(
+                                    lang,
+                                    "Pilih App User Berat (>150 MB)",
+                                    "Select Heavy User Apps (>150 MB)",
+                                )),
+                            )
+                            .clicked()
+                        {
+                            for p in &procs {
+                                if !p.is_system_protected
+                                    && p.is_third_party
+                                    && p.rss_kb >= 150 * 1024
                                 {
-                                    single_stop = Some(proc.package_name.clone());
+                                    app.selected_memory_pkgs.insert(p.package_name.clone());
                                 }
-                            });
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !app.selected_memory_pkgs.is_empty(),
+                                egui::Button::new("Reset"),
+                            )
+                            .clicked()
+                        {
+                            app.selected_memory_pkgs.clear();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut app.dry_run, "Dry Run");
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_stop = !busy && !selected_pkgs.is_empty();
+                            let btn_lbl = format!(
+                                "{} ({} • ~{})",
+                                tr(lang, "Force Stop Terpilih", "Force Stop Selected"),
+                                selected_pkgs.len(),
+                                format_bytes(sel_ram_bytes)
+                            );
+                            if primary_button(
+                                ui,
+                                c,
+                                &btn_lbl,
+                                can_stop,
+                                if app.dry_run {
+                                    c.accent_btn
+                                } else {
+                                    c.danger_btn
+                                },
+                            )
+                            .clicked()
+                            {
+                                app.trigger_force_stop_selected(selected_pkgs.clone());
+                            }
                         });
                     });
-            }
+                });
         });
 
-    ui.add_space(6.0);
-
-    // Bottom RAM action bar
-    Frame::new()
-        .fill(c.bg_card)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
+    egui::CentralPanel::default()
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !procs.is_empty(),
-                        egui::Button::new(tr(
-                            lang,
-                            "Pilih App User Berat (>150 MB)",
-                            "Select Heavy User Apps (>150 MB)",
-                        )),
-                    )
-                    .clicked()
-                {
-                    for p in &procs {
-                        if !p.is_system_protected && p.is_third_party && p.rss_kb >= 150 * 1024 {
-                            app.selected_memory_pkgs.insert(p.package_name.clone());
-                        }
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !app.selected_memory_pkgs.is_empty(),
-                        egui::Button::new("Reset"),
-                    )
-                    .clicked()
-                {
-                    app.selected_memory_pkgs.clear();
-                }
-                ui.separator();
-                ui.checkbox(&mut app.dry_run, "Dry Run");
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_stop = !busy && !selected_pkgs.is_empty();
-                    let btn_lbl = format!(
-                        "{} ({} • ~{})",
-                        tr(lang, "Force Stop Terpilih", "Force Stop Selected"),
-                        selected_pkgs.len(),
-                        format_bytes(sel_ram_bytes)
-                    );
-                    if primary_button(
-                        ui,
-                        c,
-                        &btn_lbl,
-                        can_stop,
-                        if app.dry_run {
-                            c.accent_btn
-                        } else {
-                            c.danger_btn
-                        },
-                    )
-                    .clicked()
-                    {
-                        app.trigger_force_stop_selected(selected_pkgs);
+            let table_h = (ui.available_height() - 44.0).max(80.0);
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    if app.memory_report.is_none() {
+                        ui.set_min_height(table_h);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(28.0);
+                            tool_icon(ui, ToolIconKind::Memory, 50.0, c.accent, c.blue_bg, true);
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Analisis Pemakaian RAM & Proses Aktif",
+                                    "Live RAM & Active Process Analyzer",
+                                ))
+                                .size(14.5)
+                                .strong(),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Klik 'Mulai Scan RAM' untuk melihat aplikasi pemakan memori terberat dan force-stop secara selektif.",
+                                    "Click 'Start RAM Scan' to inspect top memory-heavy apps and force-stop selectively.",
+                                ))
+                                .size(12.0)
+                                .color(c.muted),
+                            );
+                            ui.add_space(12.0);
+                            if primary_button(
+                                ui,
+                                c,
+                                tr(lang, "Mulai Scan RAM", "Start RAM Scan"),
+                                !busy,
+                                c.accent_btn,
+                            )
+                            .clicked()
+                            {
+                                app.trigger_scan_memory();
+                            }
+                        });
+                    } else {
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .min_scrolled_height(table_h)
+                            .max_scroll_height(table_h)
+                            .column(Column::exact(44.0))
+                            .column(Column::remainder().at_least(250.0))
+                            .column(Column::initial(82.0).at_least(68.0))
+                            .column(Column::initial(112.0).at_least(90.0))
+                            .column(Column::initial(115.0).at_least(95.0))
+                            .column(Column::initial(96.0).at_least(80.0))
+                            .header(26.0, |mut header| {
+                                header.col(|ui| {
+                                    ui.label(RichText::new("✓").size(11.0).color(c.muted));
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({})",
+                                            tr(
+                                                lang,
+                                                "Proses / Aplikasi Aktif",
+                                                "Running App / Process"
+                                            ),
+                                            procs.len()
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Proses", "Procs"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new("RAM (RSS)")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Tipe", "Type"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Aksi", "Action"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                            })
+                            .body(|body| {
+                                body.rows(42.0, procs.len(), |mut row| {
+                                    let proc = &procs[row.index()];
+                                    row.col(|ui| {
+                                        if proc.is_system_protected {
+                                            ui.label(
+                                                RichText::new("LOCK")
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(c.red),
+                                            );
+                                        } else {
+                                            let mut chk = app
+                                                .selected_memory_pkgs
+                                                .contains(&proc.package_name);
+                                            if ui.checkbox(&mut chk, "").changed() {
+                                                if chk {
+                                                    app.selected_memory_pkgs
+                                                        .insert(proc.package_name.clone());
+                                                } else {
+                                                    app.selected_memory_pkgs
+                                                        .remove(&proc.package_name);
+                                                }
+                                            }
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&proc.label).strong().size(12.5),
+                                            );
+                                            ui.label(
+                                                RichText::new(&proc.package_name)
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(c.muted),
+                                            );
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}x", proc.process_count))
+                                                .size(11.5)
+                                                .color(c.muted),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let bytes = proc.rss_kb * 1024;
+                                        let col = if bytes >= 250 * 1024 * 1024 {
+                                            c.red
+                                        } else if bytes >= 120 * 1024 * 1024 {
+                                            c.amber
+                                        } else {
+                                            c.text_secondary
+                                        };
+                                        ui.label(
+                                            RichText::new(format_bytes(bytes))
+                                                .strong()
+                                                .size(12.0)
+                                                .color(col),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        if proc.is_system_protected {
+                                            badge(ui, "System Core", c.red, c.red_bg);
+                                        } else if proc.is_third_party {
+                                            badge(ui, "User App", c.accent, c.blue_bg);
+                                        } else {
+                                            badge(ui, "System App", c.muted, c.bg_card);
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if !proc.is_system_protected
+                                            && ui
+                                                .add_enabled(
+                                                    !busy,
+                                                    egui::Button::new("Force Stop").small(),
+                                                )
+                                                .clicked()
+                                        {
+                                            single_stop = Some(proc.package_name.clone());
+                                        }
+                                    });
+                                });
+                            });
                     }
                 });
-            });
         });
 
     if let Some(pkg) = single_stop {
@@ -1373,387 +1442,434 @@ fn render_media_cleaner(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
     }
 
     let mut preview_path: Option<String> = None;
-    let table_h = (ui.available_height() - 62.0).max(165.0);
 
-    Frame::new()
-        .fill(c.bg_card_alt)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(6))
+    // Pin bottom Media safety action bar FIRST so delete/backup buttons are ALWAYS visible!
+    egui::Panel::bottom("tools_media_action_bar")
+        .resizable(false)
+        .show_separator_line(false)
+        .default_size(56.0)
+        .frame(Frame::NONE.inner_margin(Margin {
+            top: 8,
+            ..Margin::ZERO
+        }))
         .show(ui, |ui| {
-            if !app.media_scanned {
-                ui.set_min_height(table_h);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(32.0);
-                    tool_icon(ui, ToolIconKind::Media, 54.0, c.amber, c.amber_bg, true);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Pindai Foto, Gambar & Video Terbesar",
-                            "Scan Largest Photos, Images & Videos",
-                        ))
-                        .size(15.0)
-                        .strong(),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Memindai DCIM, Pictures, Movies, WhatsApp, Telegram, ScreenRecorder & Download — lengkap dengan ukuran + tanggal terakhir diakses.",
-                            "Scans DCIM, Pictures, Movies, WhatsApp, Telegram, ScreenRecorder & Download — with exact size + last accessed timestamp.",
-                        ))
-                        .size(12.0)
-                        .color(c.text_secondary),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Aman: tersedia tombol Lihat (Preview) di PC & opsi Backup ke PC otomatis sebelum hapus.",
-                            "Safe by default: includes PC quick Preview & automatic Backup-to-PC before deleting.",
-                        ))
-                        .size(11.5)
-                        .color(c.green),
-                    );
-                    ui.add_space(14.0);
-                    if primary_button(
-                        ui,
-                        c,
-                        tr(lang, "Mulai Scan Media Terbesar", "Start Large Media Scan"),
-                        !busy,
-                        c.accent_btn,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_scan_media();
+            Frame::new()
+                .fill(c.bg_card)
+                .stroke(Stroke::new(
+                    if !selected_entries.is_empty() {
+                        1.3
+                    } else {
+                        1.0
+                    },
+                    if !selected_entries.is_empty() {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                ))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    let has_sel = !selected_entries.is_empty() && !busy;
+                    let compact_bar = ui.available_width() < 900.0;
+                    let draw_media_left = |ui: &mut Ui, app: &mut ColkeApp| {
+                        if ui
+                            .add_enabled(
+                                app.media_scanned,
+                                egui::Button::new(tr(lang, "Video > 100 MB", "Videos > 100 MB")),
+                            )
+                            .clicked()
+                        {
+                            for m in &app.media_files {
+                                if m.kind == MediaKind::Video && m.size_bytes >= 100 * 1024 * 1024 {
+                                    app.selected_media_paths.insert(m.path.clone());
+                                }
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                app.media_scanned,
+                                egui::Button::new(tr(lang, "> 90 Hari", "> 90 Days Old")),
+                            )
+                            .clicked()
+                        {
+                            for m in &app.media_files {
+                                let age_days =
+                                    now_secs.saturating_sub(m.effective_access_epoch()) / 86_400;
+                                if age_days >= 90 {
+                                    app.selected_media_paths.insert(m.path.clone());
+                                }
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !app.selected_media_paths.is_empty(),
+                                egui::Button::new("Reset"),
+                            )
+                            .clicked()
+                        {
+                            app.selected_media_paths.clear();
+                        }
+
+                        ui.separator();
+
+                        if ui
+                            .checkbox(
+                                &mut app.settings.auto_backup_media,
+                                tr(lang, "Backup ke PC dulu", "Backup to PC first"),
+                            )
+                            .on_hover_text(tr(
+                                lang,
+                                "Sangat disarankan: salin foto/video ke folder backup ColkeApp di komputer sebelum dihapus dari HP.",
+                                "Highly recommended: pull files to ColkeApp backup folder on your computer before deleting from phone.",
+                            ))
+                            .changed()
+                        {
+                            app.persist_settings();
+                        }
+                        ui.checkbox(&mut app.dry_run, "Dry Run");
+                    };
+                    let draw_media_right = |ui: &mut Ui, app: &mut ColkeApp| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let del_lbl = if app.dry_run {
+                                format!(
+                                    "{} ({} • ~{})",
+                                    tr(lang, "Simulasi Hapus", "Simulate Delete"),
+                                    selected_entries.len(),
+                                    format_bytes(sel_bytes)
+                                )
+                            } else {
+                                format!(
+                                    "{} ({} • ~{})",
+                                    tr(lang, "Hapus Media", "Delete Media"),
+                                    selected_entries.len(),
+                                    format_bytes(sel_bytes)
+                                )
+                            };
+                            if primary_button(
+                                ui,
+                                c,
+                                &del_lbl,
+                                has_sel,
+                                if app.dry_run {
+                                    c.accent_btn
+                                } else {
+                                    c.danger_btn
+                                },
+                            )
+                            .clicked()
+                            {
+                                app.pending_media_modal = Some(PendingMediaModal {
+                                    files: selected_entries.clone(),
+                                    backup_to_pc: app.settings.auto_backup_media,
+                                    delete_from_phone: true,
+                                });
+                            }
+
+                            if ui
+                                .add_enabled(
+                                    has_sel,
+                                    egui::Button::new(format!(
+                                        "{} ({})",
+                                        tr(lang, "Backup Saja", "Backup Only"),
+                                        selected_entries.len()
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                app.pending_media_modal = Some(PendingMediaModal {
+                                    files: selected_entries.clone(),
+                                    backup_to_pc: true,
+                                    delete_from_phone: false,
+                                });
+                            }
+
+                            if ui
+                                .button(tr(lang, "Folder Backup", "Backup Folder"))
+                                .clicked()
+                            {
+                                let d = media_backups_dir();
+                                let _ = std::fs::create_dir_all(&d);
+                                reveal_in_file_manager(&d, false);
+                            }
+                        });
+                    };
+
+                    if compact_bar {
+                        ui.horizontal_wrapped(|ui| {
+                            draw_media_left(ui, app);
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            draw_media_right(ui, app);
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            draw_media_left(ui, app);
+                            draw_media_right(ui, app);
+                        });
                     }
                 });
-            } else if visible.is_empty() {
-                ui.set_min_height(table_h);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(44.0);
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Tidak ada file media yang cocok dengan filter saat ini.",
-                            "No media files match the current filter.",
-                        ))
-                        .color(c.muted),
-                    );
-                });
-            } else {
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .min_scrolled_height(table_h)
-                    .max_scroll_height(table_h)
-                    .column(Column::exact(36.0))
-                    .column(Column::remainder().at_least(250.0))
-                    .column(Column::initial(95.0).at_least(80.0))
-                    .column(Column::initial(95.0).at_least(80.0))
-                    .column(Column::initial(185.0).at_least(155.0))
-                    .column(Column::initial(84.0).at_least(72.0))
-                    .header(26.0, |mut header| {
-                        header.col(|ui| {
-                            ui.label(RichText::new("✓").size(11.0).color(c.muted));
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} ({})",
-                                    tr(lang, "Nama File & Folder", "File & Folder"),
-                                    visible.len()
-                                ))
-                                .size(11.5)
-                                .strong()
-                                .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Tipe", "Type"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Ukuran", "Size"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new(tr(lang, "Terakhir Diakses", "Last Accessed"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                        header.col(|ui| {
-                            ui.label(
-                                RichText::new("Preview")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(c.text_secondary),
-                            );
-                        });
-                    })
-                    .body(|body| {
-                        body.rows(44.0, visible.len(), |mut row| {
-                            let item = &app.media_files[visible[row.index()]];
-                            let path_clone = item.path.clone();
-
-                            row.col(|ui| {
-                                let mut chk = app.selected_media_paths.contains(&path_clone);
-                                if ui.checkbox(&mut chk, "").changed() {
-                                    if chk {
-                                        app.selected_media_paths.insert(path_clone.clone());
-                                    } else {
-                                        app.selected_media_paths.remove(&path_clone);
-                                    }
-                                }
-                            });
-
-                            row.col(|ui| {
-                                let tip = format!(
-                                    "{}\nTerakhir diakses: {}\nTerakhir diubah: {}",
-                                    item.path,
-                                    format_epoch_date(item.last_access_epoch),
-                                    format_epoch_date(item.modified_epoch),
-                                );
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&item.file_name).strong().size(12.5))
-                                        .on_hover_text(&tip);
-                                    ui.label(
-                                        RichText::new(&item.folder_display)
-                                            .size(10.5)
-                                            .color(c.muted),
-                                    )
-                                    .on_hover_text(&tip);
-                                });
-                            });
-
-                            row.col(|ui| {
-                                let (fg, bg) = match item.kind {
-                                    MediaKind::Video => (c.amber, c.amber_bg),
-                                    MediaKind::Image => (c.blue, c.blue_bg),
-                                };
-                                badge(
-                                    ui,
-                                    &format!("{} {}", item.kind.short_badge(lang), item.extension),
-                                    fg,
-                                    bg,
-                                );
-                            });
-
-                            row.col(|ui| {
-                                let col = if item.size_bytes >= 200 * 1024 * 1024 {
-                                    c.red
-                                } else if item.size_bytes >= 50 * 1024 * 1024 {
-                                    c.amber
-                                } else {
-                                    c.text_secondary
-                                };
-                                ui.label(
-                                    RichText::new(format_bytes(item.size_bytes))
-                                        .strong()
-                                        .size(12.0)
-                                        .color(col),
-                                );
-                            });
-
-                            row.col(|ui| {
-                                let access_ts = item.effective_access_epoch();
-                                let age_days = now_secs.saturating_sub(access_ts) / 86_400;
-                                let age_col = if age_days >= 180 {
-                                    c.red
-                                } else if age_days >= 90 {
-                                    c.amber
-                                } else {
-                                    c.muted
-                                };
-                                let tip = format!(
-                                    "Akses (atime): {}\nModifikasi (mtime): {}",
-                                    format_epoch_date(item.last_access_epoch),
-                                    format_epoch_date(item.modified_epoch)
-                                );
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(format_epoch_date(access_ts)).size(11.5),
-                                    )
-                                    .on_hover_text(&tip);
-                                    ui.label(
-                                        RichText::new(format_relative_age(
-                                            access_ts, now_secs, lang,
-                                        ))
-                                        .size(10.5)
-                                        .color(age_col),
-                                    )
-                                    .on_hover_text(&tip);
-                                });
-                            });
-
-                            row.col(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(tr(lang, "Lihat", "View")).small(),
-                                    )
-                                    .on_hover_text(tr(
-                                        lang,
-                                        "Unduh sementara & buka di Preview / QuickTime untuk cek isi file sebelum dihapus.",
-                                        "Pull temporarily & open in system viewer to inspect before deleting.",
-                                    ))
-                                    .clicked()
-                                {
-                                    preview_path = Some(path_clone);
-                                }
-                            });
-                        });
-                    });
-            }
         });
 
-    ui.add_space(6.0);
-
-    // Bottom Media safety action bar
-    Frame::new()
-        .fill(c.bg_card)
-        .stroke(Stroke::new(
-            1.0,
-            if selected_entries.is_empty() {
-                c.border
-            } else {
-                c.border_strong
-            },
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
+    egui::CentralPanel::default()
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            let has_sel = !selected_entries.is_empty() && !busy;
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        app.media_scanned,
-                        egui::Button::new(tr(lang, "Video > 100 MB", "Videos > 100 MB")),
-                    )
-                    .clicked()
-                {
-                    for m in &app.media_files {
-                        if m.kind == MediaKind::Video && m.size_bytes >= 100 * 1024 * 1024 {
-                            app.selected_media_paths.insert(m.path.clone());
-                        }
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        app.media_scanned,
-                        egui::Button::new(tr(lang, "> 90 Hari", "> 90 Days Old")),
-                    )
-                    .clicked()
-                {
-                    for m in &app.media_files {
-                        let age_days =
-                            now_secs.saturating_sub(m.effective_access_epoch()) / 86_400;
-                        if age_days >= 90 {
-                            app.selected_media_paths.insert(m.path.clone());
-                        }
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !app.selected_media_paths.is_empty(),
-                        egui::Button::new("Reset"),
-                    )
-                    .clicked()
-                {
-                    app.selected_media_paths.clear();
-                }
-
-                ui.separator();
-
-                if ui
-                    .checkbox(
-                        &mut app.settings.auto_backup_media,
-                        tr(lang, "Backup ke PC dulu", "Backup to PC first"),
-                    )
-                    .on_hover_text(tr(
-                        lang,
-                        "Sangat disarankan: salin foto/video ke folder backup ColkeApp di komputer sebelum dihapus dari HP.",
-                        "Highly recommended: pull files to ColkeApp backup folder on your computer before deleting from phone.",
-                    ))
-                    .changed()
-                {
-                    app.persist_settings();
-                }
-                ui.checkbox(&mut app.dry_run, "Dry Run");
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let del_lbl = if app.dry_run {
-                        format!(
-                            "{} ({} • ~{})",
-                            tr(lang, "Simulasi Hapus", "Simulate Delete"),
-                            selected_entries.len(),
-                            format_bytes(sel_bytes)
-                        )
+            let table_h = (ui.available_height() - 46.0).max(80.0);
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    if !app.media_scanned {
+                        ui.set_min_height(table_h);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(26.0);
+                            tool_icon(ui, ToolIconKind::Media, 54.0, c.amber, c.amber_bg, true);
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Pindai Foto, Gambar & Video Terbesar",
+                                    "Scan Largest Photos, Images & Videos",
+                                ))
+                                .size(15.0)
+                                .strong(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Memindai DCIM, Pictures, Movies, WhatsApp, Telegram, ScreenRecorder & Download — lengkap dengan ukuran + tanggal terakhir diakses.",
+                                    "Scans DCIM, Pictures, Movies, WhatsApp, Telegram, ScreenRecorder & Download — with exact size + last accessed timestamp.",
+                                ))
+                                .size(12.0)
+                                .color(c.text_secondary),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Aman: tersedia tombol Lihat (Preview) di PC & opsi Backup ke PC otomatis sebelum hapus.",
+                                    "Safe by default: includes PC quick Preview & automatic Backup-to-PC before deleting.",
+                                ))
+                                .size(11.5)
+                                .color(c.green),
+                            );
+                            ui.add_space(12.0);
+                            if primary_button(
+                                ui,
+                                c,
+                                tr(lang, "Mulai Scan Media Terbesar", "Start Large Media Scan"),
+                                !busy,
+                                c.accent_btn,
+                            )
+                            .clicked()
+                            {
+                                app.trigger_scan_media();
+                            }
+                        });
+                    } else if visible.is_empty() {
+                        ui.set_min_height(table_h);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(34.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Tidak ada file media yang cocok dengan filter saat ini.",
+                                    "No media files match the current filter.",
+                                ))
+                                .color(c.muted),
+                            );
+                        });
                     } else {
-                        format!(
-                            "{} ({} • ~{})",
-                            tr(lang, "Hapus Media", "Delete Media"),
-                            selected_entries.len(),
-                            format_bytes(sel_bytes)
-                        )
-                    };
-                    if primary_button(
-                        ui,
-                        c,
-                        &del_lbl,
-                        has_sel,
-                        if app.dry_run { c.accent_btn } else { c.danger_btn },
-                    )
-                    .clicked()
-                    {
-                        app.pending_media_modal = Some(PendingMediaModal {
-                            files: selected_entries.clone(),
-                            backup_to_pc: app.settings.auto_backup_media,
-                            delete_from_phone: true,
-                        });
-                    }
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .min_scrolled_height(table_h)
+                            .max_scroll_height(table_h)
+                            .column(Column::exact(36.0))
+                            .column(Column::remainder().at_least(250.0))
+                            .column(Column::initial(95.0).at_least(80.0))
+                            .column(Column::initial(95.0).at_least(80.0))
+                            .column(Column::initial(185.0).at_least(155.0))
+                            .column(Column::initial(84.0).at_least(72.0))
+                            .header(26.0, |mut header| {
+                                header.col(|ui| {
+                                    ui.label(RichText::new("✓").size(11.0).color(c.muted));
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({})",
+                                            tr(lang, "Nama File & Folder", "File & Folder"),
+                                            visible.len()
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Tipe", "Type"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Ukuran", "Size"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, "Terakhir Diakses", "Last Accessed"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        RichText::new("Preview")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                            })
+                            .body(|body| {
+                                body.rows(44.0, visible.len(), |mut row| {
+                                    let item = &app.media_files[visible[row.index()]];
+                                    let path_clone = item.path.clone();
 
-                    if ui
-                        .add_enabled(
-                            has_sel,
-                            egui::Button::new(format!(
-                                "{} ({})",
-                                tr(lang, "Backup Saja", "Backup Only"),
-                                selected_entries.len()
-                            )),
-                        )
-                        .clicked()
-                    {
-                        app.pending_media_modal = Some(PendingMediaModal {
-                            files: selected_entries.clone(),
-                            backup_to_pc: true,
-                            delete_from_phone: false,
-                        });
-                    }
+                                    row.col(|ui| {
+                                        let mut chk =
+                                            app.selected_media_paths.contains(&path_clone);
+                                        if ui.checkbox(&mut chk, "").changed() {
+                                            if chk {
+                                                app.selected_media_paths.insert(path_clone.clone());
+                                            } else {
+                                                app.selected_media_paths.remove(&path_clone);
+                                            }
+                                        }
+                                    });
 
-                    if ui
-                        .button(tr(lang, "Folder Backup", "Backup Folder"))
-                        .clicked()
-                    {
-                        let d = media_backups_dir();
-                        let _ = std::fs::create_dir_all(&d);
-                        reveal_in_file_manager(&d, false);
+                                    row.col(|ui| {
+                                        let tip = format!(
+                                            "{}\nTerakhir diakses: {}\nTerakhir diubah: {}",
+                                            item.path,
+                                            format_epoch_date(item.last_access_epoch),
+                                            format_epoch_date(item.modified_epoch),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&item.file_name).strong().size(12.5),
+                                            )
+                                            .on_hover_text(&tip);
+                                            ui.label(
+                                                RichText::new(&item.folder_display)
+                                                    .size(10.5)
+                                                    .color(c.muted),
+                                            )
+                                            .on_hover_text(&tip);
+                                        });
+                                    });
+
+                                    row.col(|ui| {
+                                        let (fg, bg) = match item.kind {
+                                            MediaKind::Video => (c.amber, c.amber_bg),
+                                            MediaKind::Image => (c.blue, c.blue_bg),
+                                        };
+                                        badge(
+                                            ui,
+                                            &format!(
+                                                "{} {}",
+                                                item.kind.short_badge(lang),
+                                                item.extension
+                                            ),
+                                            fg,
+                                            bg,
+                                        );
+                                    });
+
+                                    row.col(|ui| {
+                                        let col = if item.size_bytes >= 200 * 1024 * 1024 {
+                                            c.red
+                                        } else if item.size_bytes >= 50 * 1024 * 1024 {
+                                            c.amber
+                                        } else {
+                                            c.text_secondary
+                                        };
+                                        ui.label(
+                                            RichText::new(format_bytes(item.size_bytes))
+                                                .strong()
+                                                .size(12.0)
+                                                .color(col),
+                                        );
+                                    });
+
+                                    row.col(|ui| {
+                                        let access_ts = item.effective_access_epoch();
+                                        let age_days =
+                                            now_secs.saturating_sub(access_ts) / 86_400;
+                                        let age_col = if age_days >= 180 {
+                                            c.red
+                                        } else if age_days >= 90 {
+                                            c.amber
+                                        } else {
+                                            c.muted
+                                        };
+                                        let tip = format!(
+                                            "Akses (atime): {}\nModifikasi (mtime): {}",
+                                            format_epoch_date(item.last_access_epoch),
+                                            format_epoch_date(item.modified_epoch)
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(format_epoch_date(access_ts))
+                                                    .size(11.5),
+                                            )
+                                            .on_hover_text(&tip);
+                                            ui.label(
+                                                RichText::new(format_relative_age(
+                                                    access_ts, now_secs, lang,
+                                                ))
+                                                .size(10.5)
+                                                .color(age_col),
+                                            )
+                                            .on_hover_text(&tip);
+                                        });
+                                    });
+
+                                    row.col(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(tr(lang, "Lihat", "View"))
+                                                    .small(),
+                                            )
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Unduh sementara & buka di Preview / QuickTime untuk cek isi file sebelum dihapus.",
+                                                "Pull temporarily & open in system viewer to inspect before deleting.",
+                                            ))
+                                            .clicked()
+                                        {
+                                            preview_path = Some(path_clone);
+                                        }
+                                    });
+                                });
+                            });
                     }
                 });
-            });
         });
 
     if let Some(rp) = preview_path {

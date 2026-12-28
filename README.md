@@ -18,7 +18,8 @@
 | Quick Debloat Wizard & Device Check | Quick Presets & Package Manager |
 |---|---|
 | ![ColkeApp Device Check & Wizard](docs/screenshots/overview.png) | ![ColkeApp Quick Presets](docs/screenshots/presets.png) |
-| ![ColkeApp Package Manager & Sizes](docs/screenshots/packages.png) | ![ColkeApp History & Snapshot Diff](docs/screenshots/history.png) |
+| ![ColkeApp Package Manager & Sizes](docs/screenshots/packages.png) | ![ColkeApp Tools — Cache, RAM & Media Cleaner](docs/screenshots/tools.png) |
+| ![ColkeApp History & Snapshot Diff](docs/screenshots/history.png) | |
 
 ---
 
