@@ -1,0 +1,559 @@
+use crate::i18n::{Language, tr};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub language: Language,
+    pub dark_mode: bool,
+    pub auto_backup_apk: bool,
+    pub include_usage_stats: bool,
+    pub auto_watch_usb: bool,
+    pub custom_adb_path: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::Id,
+            dark_mode: true,
+            auto_backup_apk: true,
+            include_usage_stats: true,
+            auto_watch_usb: true,
+            custom_adb_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdbConnectionState {
+    Device,
+    Unauthorized,
+    Offline,
+    Other(String),
+}
+
+impl AdbConnectionState {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Device => "Authorized",
+            Self::Unauthorized => "Unauthorized",
+            Self::Offline => "Offline",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdbDeviceSummary {
+    pub serial: String,
+    pub state: AdbConnectionState,
+    pub product: Option<String>,
+    pub model: Option<String>,
+    pub device_codename: Option<String>,
+    pub transport_id: Option<String>,
+}
+
+impl AdbDeviceSummary {
+    pub fn display_name(&self) -> String {
+        let wireless = if self.serial.contains(':') {
+            " [Wi-Fi]"
+        } else {
+            ""
+        };
+        match (&self.model, &self.device_codename) {
+            (Some(m), Some(d)) => format!("{m} ({d}){wireless} [{}]", self.serial),
+            (Some(m), None) => format!("{m}{wireless} [{}]", self.serial),
+            _ => format!("{}{wireless}", self.serial),
+        }
+    }
+
+    pub fn is_wireless(&self) -> bool {
+        self.serial.contains(':')
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompatibilityStatus {
+    Supported,
+    Partial,
+    Unsupported,
+}
+
+impl CompatibilityStatus {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Supported => tr(
+                lang,
+                "SUPPORTED — Siap Debloat Penuh",
+                "SUPPORTED — Ready for Full Debloat",
+            ),
+            Self::Partial => tr(
+                lang,
+                "PARTIAL — Support dengan Catatan",
+                "PARTIAL — Supported with Notes",
+            ),
+            Self::Unsupported => tr(
+                lang,
+                "NOT READY — Belum Support / Terblokir",
+                "NOT READY — Not Ready / Blocked",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckLevel {
+    Pass,
+    Warn,
+    Fail,
+    Info,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckItem {
+    pub title: String,
+    pub level: CheckLevel,
+    pub detail: String,
+    pub fix_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserProfileInfo {
+    pub id: u32,
+    pub name: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageInfo {
+    pub size: String,
+    pub used: String,
+    pub available: String,
+    pub use_percent: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OsFlavor {
+    HyperOS,
+    Miui,
+    OneUi,
+    ColorOs,
+    FuntouchOs,
+    Transsion,
+    Motorola,
+    Nothing,
+    StockAndroid,
+    Other,
+}
+
+impl OsFlavor {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HyperOS => "Xiaomi HyperOS",
+            Self::Miui => "Xiaomi MIUI",
+            Self::OneUi => "Samsung One UI",
+            Self::ColorOs => "Oppo / Realme / OnePlus (ColorOS)",
+            Self::FuntouchOs => "Vivo / iQOO (Funtouch OS)",
+            Self::Transsion => "Infinix / Tecno / Itel (XOS / HiOS)",
+            Self::Motorola => "Motorola MyUX / Hello UI",
+            Self::Nothing => "Nothing OS",
+            Self::StockAndroid => "Google Pixel / Stock Android",
+            Self::Other => "Android OEM",
+        }
+    }
+
+    pub fn brand_key(self) -> &'static str {
+        match self {
+            Self::HyperOS | Self::Miui => "xiaomi",
+            Self::OneUi => "samsung",
+            Self::ColorOs => "oppo",
+            Self::FuntouchOs => "vivo",
+            Self::Transsion => "transsion",
+            Self::Motorola => "motorola",
+            Self::Nothing => "nothing",
+            Self::StockAndroid => "google",
+            Self::Other => "generic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub serial: String,
+    pub connection_state: AdbConnectionState,
+    pub manufacturer: String,
+    pub brand: String,
+    pub model: String,
+    pub device_codename: String,
+    pub product_name: String,
+    pub android_version: String,
+    pub sdk_int: u32,
+    pub build_incremental: String,
+    pub os_flavor: OsFlavor,
+    pub os_display: String,
+    pub bootloader_state: String,
+    pub users: Vec<UserProfileInfo>,
+    pub storage: Option<StorageInfo>,
+    pub mdm_detected: bool,
+    pub can_restore_existing: bool,
+    pub compatibility: CompatibilityStatus,
+    pub checks: Vec<CheckItem>,
+}
+
+impl DeviceInfo {
+    pub fn friendly_title(&self) -> String {
+        if self.brand.is_empty() && self.model.is_empty() {
+            self.serial.clone()
+        } else if self
+            .model
+            .to_lowercase()
+            .starts_with(&self.brand.to_lowercase())
+        {
+            self.model.clone()
+        } else {
+            format!("{} {}", self.brand, self.model)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SafetyTier {
+    Safe,
+    Recommended,
+    Caution,
+    Unknown,
+    Critical,
+}
+
+impl SafetyTier {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Safe => tr(lang, "Aman", "Safe"),
+            Self::Recommended => tr(lang, "Disarankan", "Recommended"),
+            Self::Caution => tr(lang, "Hati-hati", "Caution"),
+            Self::Unknown => tr(lang, "User / Lainnya", "User / Other"),
+            Self::Critical => tr(lang, "Kritis (Blokir)", "Critical (Locked)"),
+        }
+    }
+
+    pub fn is_blocked(self) -> bool {
+        matches!(self, Self::Critical)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PackageCategory {
+    Game,
+    AdsAndTelemetry,
+    StoreAndAutoInstall,
+    OemBloat,
+    PartnerBloat,
+    GoogleOptional,
+    MicrosoftOptional,
+    SystemCore,
+    UserApp,
+}
+
+impl PackageCategory {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Game => "Game",
+            Self::AdsAndTelemetry => tr(lang, "Iklan & Telemetry", "Ads & Telemetry"),
+            Self::StoreAndAutoInstall => tr(lang, "Store / Auto-Install", "Store / Auto-Install"),
+            Self::OemBloat => "OEM Bloat",
+            Self::PartnerBloat => tr(lang, "Partner Preinstall", "Partner Preinstall"),
+            Self::GoogleOptional => tr(lang, "Google Opsional", "Google Optional"),
+            Self::MicrosoftOptional => tr(lang, "Microsoft Opsional", "Microsoft Optional"),
+            Self::SystemCore => tr(lang, "Sistem Inti", "Core System"),
+            Self::UserApp => tr(lang, "Aplikasi User", "User App"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnownPackageMeta {
+    pub package_name: String,
+    pub label: String,
+    pub category: PackageCategory,
+    pub safety: SafetyTier,
+    pub description: String,
+    #[serde(default)]
+    pub from_uad: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageEntry {
+    pub package_name: String,
+    pub apk_path: String,
+    pub is_system: bool,
+    pub is_installed_u0: bool,
+    pub is_disabled: bool,
+    pub installer: Option<String>,
+    pub first_install_time: Option<String>,
+    pub last_used: Option<String>,
+    pub launch_count: u32,
+    pub is_game_flag: bool,
+    pub known_meta: Option<KnownPackageMeta>,
+    pub auto_flag_reason: Option<String>,
+}
+
+impl PackageEntry {
+    pub fn effective_safety(&self) -> SafetyTier {
+        if let Some(meta) = &self.known_meta {
+            return meta.safety;
+        }
+        if self.auto_flag_reason.is_some() && !self.is_system {
+            return SafetyTier::Safe;
+        }
+        if self.is_system && self.is_overlay_or_apex() {
+            return SafetyTier::Critical;
+        }
+        SafetyTier::Unknown
+    }
+
+    pub fn effective_category(&self) -> PackageCategory {
+        if let Some(meta) = &self.known_meta {
+            return meta.category;
+        }
+        if self.is_game_detected() {
+            return PackageCategory::Game;
+        }
+        if self.is_system {
+            PackageCategory::SystemCore
+        } else {
+            PackageCategory::UserApp
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        if let Some(meta) = &self.known_meta {
+            return meta.label.clone();
+        }
+        self.package_name
+            .rsplit('.')
+            .next()
+            .unwrap_or(&self.package_name)
+            .to_string()
+    }
+
+    pub fn description(&self) -> String {
+        if let Some(meta) = &self.known_meta {
+            return meta.description.clone();
+        }
+        if let Some(reason) = &self.auto_flag_reason {
+            return reason.clone();
+        }
+        if self.is_system {
+            format!("System package ({})", self.apk_path)
+        } else {
+            match &self.installer {
+                Some(inst) => format!("3rd-party app (installer: {inst})"),
+                None => "3rd-party / sideloaded app".to_string(),
+            }
+        }
+    }
+
+    pub fn is_overlay_or_apex(&self) -> bool {
+        self.apk_path.contains("/overlay/")
+            || self.apk_path.starts_with("/apex/")
+            || self.package_name == "android"
+            || self.package_name.contains(".overlay")
+    }
+
+    pub fn is_game_detected(&self) -> bool {
+        if let Some(meta) = &self.known_meta
+            && matches!(meta.category, PackageCategory::Game)
+        {
+            return true;
+        }
+        self.is_game_flag || self.auto_flag_reason.is_some()
+    }
+
+    pub fn status_badge(&self, lang: Language) -> &'static str {
+        if !self.is_installed_u0 {
+            "Uninstalled"
+        } else if self.is_disabled {
+            "Disabled"
+        } else {
+            tr(lang, "Aktif", "Active")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DebloatAction {
+    UninstallUser0,
+    Disable,
+    Enable,
+    RestoreExisting,
+}
+
+impl DebloatAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UninstallUser0 => "Debloat (Uninstall)",
+            Self::Disable => "Disable",
+            Self::Enable => "Enable",
+            Self::RestoreExisting => "Restore",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub description: String,
+    pub target_brands: Vec<String>,
+    pub packages: Vec<String>,
+    pub include_auto_detected_games: bool,
+    pub is_custom: bool,
+}
+
+impl Preset {
+    pub fn matches_brand(&self, brand_key: &str) -> bool {
+        self.target_brands
+            .iter()
+            .any(|b| b == "all" || b == brand_key)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresetExportFile {
+    pub format: String,
+    pub app: String,
+    pub exported_at: String,
+    pub preset: Preset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionResultRecord {
+    pub package_name: String,
+    pub label: String,
+    pub action: DebloatAction,
+    pub success: bool,
+    pub raw_output: String,
+    pub is_system: bool,
+    pub restored: bool,
+    #[serde(default)]
+    pub backup_apk_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebloatSession {
+    pub id: String,
+    pub timestamp: String,
+    pub preset_name: Option<String>,
+    pub dry_run: bool,
+    pub results: Vec<ActionResultRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceHistory {
+    pub serial: String,
+    pub brand: String,
+    pub model: String,
+    pub device_codename: String,
+    pub os_display: String,
+    pub android_version: String,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub initial_package_count: usize,
+    pub initial_packages_snapshot: Vec<String>,
+    pub sessions: Vec<DebloatSession>,
+}
+
+impl DeviceHistory {
+    pub fn active_debloated_packages(&self) -> Vec<ActionResultRecord> {
+        let mut latest: BTreeMap<String, ActionResultRecord> = BTreeMap::new();
+        for session in &self.sessions {
+            if session.dry_run {
+                continue;
+            }
+            for rec in &session.results {
+                if !rec.success {
+                    continue;
+                }
+                match rec.action {
+                    DebloatAction::UninstallUser0 | DebloatAction::Disable => {
+                        let mut copy = rec.clone();
+                        copy.restored = false;
+                        latest.insert(rec.package_name.clone(), copy);
+                    }
+                    DebloatAction::RestoreExisting | DebloatAction::Enable => {
+                        if let Some(existing) = latest.get_mut(&rec.package_name) {
+                            existing.restored = true;
+                        }
+                    }
+                }
+            }
+        }
+        latest.into_values().filter(|r| !r.restored).collect()
+    }
+
+    pub fn total_sessions_executed(&self) -> usize {
+        self.sessions.iter().filter(|s| !s.dry_run).count()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryStore {
+    pub version: u32,
+    pub devices: BTreeMap<String, DeviceHistory>,
+    pub custom_presets: Vec<Preset>,
+}
+
+impl Default for HistoryStore {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: BTreeMap::new(),
+            custom_presets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionSummary {
+    pub device_title: String,
+    pub os_display: String,
+    pub preset_name: String,
+    pub dry_run: bool,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub backed_up_apks: usize,
+    pub duration_ms: u128,
+    pub packages: Vec<String>,
+}
+
+impl CompletionSummary {
+    pub fn share_text(&self, lang: Language) -> String {
+        let mode = if self.dry_run { " [Dry Run]" } else { "" };
+        match lang {
+            Language::Id => format!(
+                "ColkeApp Debloat Selesai{mode}\nHP: {} ({})\nPreset: {}\nHasil: {}/{} paket berhasil ({} backup APK) dalam {:.1} detik\nRepo: https://github.com/agusiriawan/colkeapp",
+                self.device_title,
+                self.os_display,
+                self.preset_name,
+                self.succeeded,
+                self.total,
+                self.backed_up_apks,
+                self.duration_ms as f64 / 1000.0
+            ),
+            Language::En => format!(
+                "ColkeApp Debloat Complete{mode}\nDevice: {} ({})\nPreset: {}\nResult: {}/{} packages succeeded ({} APK backups) in {:.1}s\nRepo: https://github.com/agusiriawan/colkeapp",
+                self.device_title,
+                self.os_display,
+                self.preset_name,
+                self.succeeded,
+                self.total,
+                self.backed_up_apks,
+                self.duration_ms as f64 / 1000.0
+            ),
+        }
+    }
+}

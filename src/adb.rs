@@ -1,0 +1,1340 @@
+use crate::history::apk_backups_dir;
+use crate::models::{
+    ActionResultRecord, AdbConnectionState, AdbDeviceSummary, CheckItem, CheckLevel,
+    CompatibilityStatus, DebloatAction, DeviceInfo, KnownPackageMeta, OsFlavor, PackageEntry,
+    StorageInfo, UserProfileInfo,
+};
+use crate::network::managed_adb_path;
+use crate::presets::{
+    detect_auto_game_or_bloat, lookup_package_meta, lookup_package_meta_with_uad,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone)]
+pub struct AdbClient {
+    pub binary: String,
+}
+
+impl AdbClient {
+    pub fn new(binary: String) -> Self {
+        Self { binary }
+    }
+
+    pub fn detect_default(custom: Option<&str>) -> Self {
+        if let Some(c) = custom
+            && !c.trim().is_empty()
+            && Path::new(c.trim()).is_file()
+        {
+            return Self {
+                binary: c.trim().to_string(),
+            };
+        }
+        Self {
+            binary: find_adb_binary().unwrap_or_else(|| {
+                if cfg!(target_os = "windows") {
+                    "adb.exe".to_string()
+                } else {
+                    "adb".to_string()
+                }
+            }),
+        }
+    }
+
+    pub fn check_version(&self) -> Result<String, String> {
+        let out = self.run(&["version"])?;
+        Ok(out.lines().next().unwrap_or("adb ready").trim().to_string())
+    }
+
+    pub fn run(&self, args: &[&str]) -> Result<String, String> {
+        let output = Command::new(&self.binary)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Gagal menjalankan ADB ({}): {e}", self.binary))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        if output.status.success() {
+            Ok(stdout)
+        } else {
+            let msg = if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else if !stdout.trim().is_empty() {
+                stdout.trim().to_string()
+            } else {
+                format!("ADB exit code {:?}", output.status.code())
+            };
+            Err(msg)
+        }
+    }
+
+    pub fn shell(&self, serial: &str, shell_args: &[&str]) -> Result<String, String> {
+        let mut args = vec!["-s", serial, "shell"];
+        args.extend_from_slice(shell_args);
+        self.run(&args)
+    }
+
+    pub fn list_devices(&self) -> Result<Vec<AdbDeviceSummary>, String> {
+        let out = self.run(&["devices", "-l"])?;
+        Ok(parse_adb_devices(&out))
+    }
+
+    /// Android 11+ Wireless Debugging pairing (`adb pair IP:PORT CODE`).
+    pub fn pair_wireless(&self, host_port: &str, pairing_code: &str) -> Result<String, String> {
+        let out = self.run(&["pair", host_port.trim(), pairing_code.trim()])?;
+        if out.to_lowercase().contains("successfully paired") {
+            Ok(out.trim().to_string())
+        } else {
+            Err(out.trim().to_string())
+        }
+    }
+
+    /// Connect to Wireless ADB (`adb connect IP:PORT`).
+    pub fn connect_wireless(&self, host_port: &str) -> Result<String, String> {
+        let out = self.run(&["connect", host_port.trim()])?;
+        let low = out.to_lowercase();
+        if low.contains("connected to") || low.contains("already connected") {
+            Ok(out.trim().to_string())
+        } else {
+            Err(out.trim().to_string())
+        }
+    }
+
+    /// Pulls all APK files (base + split APKs) of a package to local backup directory.
+    pub fn backup_package_apks(&self, serial: &str, package_name: &str) -> Result<PathBuf, String> {
+        let path_out = self.shell(serial, &["pm", "path", package_name])?;
+        let remote_paths: Vec<String> = path_out
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix("package:")
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if remote_paths.is_empty() {
+            return Err(format!("Path APK untuk {package_name} tidak ditemukan."));
+        }
+
+        let target_dir = apk_backups_dir().join(serial).join(package_name);
+        fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Gagal membuat folder backup APK: {e}"))?;
+
+        for (idx, remote) in remote_paths.iter().enumerate() {
+            let filename = Path::new(remote)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("split_{idx}.apk"));
+            let local_dest = target_dir.join(filename);
+            let local_str = local_dest.to_string_lossy().to_string();
+            self.run(&["-s", serial, "pull", remote, &local_str])?;
+        }
+
+        Ok(target_dir)
+    }
+
+    /// Reads device specs & evaluates whether this Android phone supports safe ADB debloating.
+    pub fn inspect_device(&self, summary: &AdbDeviceSummary) -> DeviceInfo {
+        let mut checks = Vec::new();
+
+        match &summary.state {
+            AdbConnectionState::Device => {
+                checks.push(CheckItem {
+                    title: "Koneksi & Otorisasi ADB".into(),
+                    level: CheckLevel::Pass,
+                    detail: format!(
+                        "Perangkat {} terhubung ({}) & terotorisasi.",
+                        summary.serial,
+                        if summary.is_wireless() {
+                            "Wi-Fi"
+                        } else {
+                            "USB"
+                        }
+                    ),
+                    fix_hint: None,
+                });
+            }
+            AdbConnectionState::Unauthorized => {
+                checks.push(CheckItem {
+                    title: "Koneksi & Otorisasi ADB".into(),
+                    level: CheckLevel::Fail,
+                    detail: "Perangkat terdeteksi tetapi statusnya UNAUTHORIZED.".into(),
+                    fix_hint: Some(
+                        "Buka layar HP Anda lalu tekan 'Allow / Izinkan' pada pop-up RSA USB Debugging."
+                            .into(),
+                    ),
+                });
+                return DeviceInfo {
+                    serial: summary.serial.clone(),
+                    connection_state: summary.state.clone(),
+                    manufacturer: String::new(),
+                    brand: String::new(),
+                    model: summary.model.clone().unwrap_or_default(),
+                    device_codename: summary.device_codename.clone().unwrap_or_default(),
+                    product_name: summary.product.clone().unwrap_or_default(),
+                    android_version: "?".into(),
+                    sdk_int: 0,
+                    build_incremental: String::new(),
+                    os_flavor: OsFlavor::Other,
+                    os_display: "Unauthorized".into(),
+                    bootloader_state: "?".into(),
+                    users: vec![],
+                    storage: None,
+                    mdm_detected: false,
+                    can_restore_existing: false,
+                    compatibility: CompatibilityStatus::Unsupported,
+                    checks,
+                };
+            }
+            AdbConnectionState::Offline | AdbConnectionState::Other(_) => {
+                checks.push(CheckItem {
+                    title: "Koneksi & Otorisasi ADB".into(),
+                    level: CheckLevel::Fail,
+                    detail: format!("Status koneksi ADB: {}.", summary.state.label()),
+                    fix_hint: Some(
+                        "Cabut-pasang kabel USB, ubah mode USB ke File Transfer (MTP), atau aktifkan ulang USB Debugging."
+                            .into(),
+                    ),
+                });
+                return DeviceInfo {
+                    serial: summary.serial.clone(),
+                    connection_state: summary.state.clone(),
+                    manufacturer: String::new(),
+                    brand: String::new(),
+                    model: summary.model.clone().unwrap_or_default(),
+                    device_codename: summary.device_codename.clone().unwrap_or_default(),
+                    product_name: summary.product.clone().unwrap_or_default(),
+                    android_version: "?".into(),
+                    sdk_int: 0,
+                    build_incremental: String::new(),
+                    os_flavor: OsFlavor::Other,
+                    os_display: "Offline".into(),
+                    bootloader_state: "?".into(),
+                    users: vec![],
+                    storage: None,
+                    mdm_detected: false,
+                    can_restore_existing: false,
+                    compatibility: CompatibilityStatus::Unsupported,
+                    checks,
+                };
+            }
+        }
+
+        let props = self
+            .shell(&summary.serial, &["getprop"])
+            .map(|s| parse_getprop(&s))
+            .unwrap_or_default();
+
+        let prop = |k: &str| props.get(k).cloned().unwrap_or_default();
+        let manufacturer = prop("ro.product.manufacturer");
+        let brand = prop("ro.product.brand");
+        let model = {
+            let m = prop("ro.product.marketname");
+            if !m.is_empty() {
+                m
+            } else {
+                let m2 = prop("ro.product.model");
+                if !m2.is_empty() {
+                    m2
+                } else {
+                    summary.model.clone().unwrap_or_default()
+                }
+            }
+        };
+        let device_codename = {
+            let d = prop("ro.product.device");
+            if !d.is_empty() {
+                d
+            } else {
+                summary.device_codename.clone().unwrap_or_default()
+            }
+        };
+        let product_name = {
+            let p = prop("ro.product.name");
+            if !p.is_empty() {
+                p
+            } else {
+                summary.product.clone().unwrap_or_default()
+            }
+        };
+        let android_version = prop("ro.build.version.release");
+        let sdk_int: u32 = prop("ro.build.version.sdk").parse().unwrap_or(0);
+        let build_incremental = prop("ro.build.version.incremental");
+        let bootloader_state = {
+            let v = prop("ro.boot.verifiedbootstate");
+            if v.is_empty() {
+                "unknown".to_string()
+            } else {
+                v
+            }
+        };
+
+        let (os_flavor, os_display) = detect_os_flavor(&props, &brand, &build_incremental);
+
+        let mut has_fail = false;
+        let mut has_warn = false;
+        let can_restore_existing = sdk_int >= 28;
+
+        if sdk_int >= 28 {
+            checks.push(CheckItem {
+                title: "Versi Android & Fitur Restore".into(),
+                level: CheckLevel::Pass,
+                detail: format!(
+                    "Android {} (API {}) — Mendukung debloat non-root (`--user 0`) & 1-click restore (`install-existing`).",
+                    android_version, sdk_int
+                ),
+                fix_hint: None,
+            });
+        } else if sdk_int >= 21 {
+            has_warn = true;
+            checks.push(CheckItem {
+                title: "Versi Android & Fitur Restore".into(),
+                level: CheckLevel::Warn,
+                detail: format!(
+                    "Android {} (API {}) — Mendukung uninstall `--user 0`, namun `install-existing` mungkin terbatas (< Android 9).",
+                    android_version, sdk_int
+                ),
+                fix_hint: Some(
+                    "Gunakan aksi 'Disable' untuk aplikasi sistem jika ragu agar mudah diaktifkan kembali."
+                        .into(),
+                ),
+            });
+        } else {
+            has_fail = true;
+            checks.push(CheckItem {
+                title: "Versi Android & Fitur Restore".into(),
+                level: CheckLevel::Fail,
+                detail: format!(
+                    "API {} terlalu lama untuk metode ADB user-0 debloat.",
+                    sdk_int
+                ),
+                fix_hint: Some("Dibutuhkan minimal Android 5.0 (API 21).".into()),
+            });
+        }
+
+        match self.shell(&summary.serial, &["pm", "path", "android"]) {
+            Ok(out) if out.contains("package:") => {
+                checks.push(CheckItem {
+                    title: "Akses Package Manager (`pm`)".into(),
+                    level: CheckLevel::Pass,
+                    detail: "Shell Package Manager merespons normal & siap mengeksekusi perintah debloat.".into(),
+                    fix_hint: None,
+                });
+            }
+            Ok(out) => {
+                has_fail = true;
+                checks.push(CheckItem {
+                    title: "Akses Package Manager (`pm`)".into(),
+                    level: CheckLevel::Fail,
+                    detail: format!("Respons `pm` tidak sesuai: {}", out.trim()),
+                    fix_hint: Some("Pastikan perangkat tidak dalam mode Recovery/Fastboot.".into()),
+                });
+            }
+            Err(e) => {
+                has_fail = true;
+                checks.push(CheckItem {
+                    title: "Akses Package Manager (`pm`)".into(),
+                    level: CheckLevel::Fail,
+                    detail: format!("Gagal mengakses `pm`: {e}"),
+                    fix_hint: Some(
+                        "Periksa izin USB Debugging (Security Settings) di Developer Options."
+                            .into(),
+                    ),
+                });
+            }
+        }
+
+        let mdm_detected = match self.shell(&summary.serial, &["dumpsys", "device_policy"]) {
+            Ok(dp) => {
+                let has_owner = (dp.contains("Device Owner:")
+                    && !dp.contains("Device Owner: null"))
+                    || dp.contains("Profile Owner (");
+                if has_owner {
+                    has_warn = true;
+                    checks.push(CheckItem {
+                        title: "Kebijakan MDM / Device Owner".into(),
+                        level: CheckLevel::Warn,
+                        detail: "Terdeteksi Device/Profile Owner (MDM/Work Profile/Family Link). Beberapa paket mungkin menolak di-uninstall.".into(),
+                        fix_hint: Some(
+                            "Jika muncul error DELETE_FAILED_OWNER_BLOCKED, paket dilindungi kebijakan admin perangkat."
+                                .into(),
+                        ),
+                    });
+                } else {
+                    checks.push(CheckItem {
+                        title: "Kebijakan MDM / Device Owner".into(),
+                        level: CheckLevel::Pass,
+                        detail: "Tidak ada blokir MDM / Device Owner aktif.".into(),
+                        fix_hint: None,
+                    });
+                }
+                has_owner
+            }
+            Err(_) => {
+                checks.push(CheckItem {
+                    title: "Kebijakan MDM / Device Owner".into(),
+                    level: CheckLevel::Info,
+                    detail:
+                        "Tidak dapat membaca device_policy (umumnya aman untuk debloat standar)."
+                            .into(),
+                    fix_hint: None,
+                });
+                false
+            }
+        };
+
+        let users = self
+            .shell(&summary.serial, &["pm", "list", "users"])
+            .map(|s| parse_users(&s))
+            .unwrap_or_default();
+
+        if users.len() > 1 {
+            let names: Vec<String> = users
+                .iter()
+                .map(|u| format!("User {} ({})", u.id, u.name))
+                .collect();
+            checks.push(CheckItem {
+                title: "Multi-User / Dual Apps".into(),
+                level: CheckLevel::Info,
+                detail: format!(
+                    "Terdeteksi {} profil: {}. ColkeApp hanya menyentuh User 0 agar Dual Apps tetap aman.",
+                    users.len(),
+                    names.join(", ")
+                ),
+                fix_hint: None,
+            });
+        } else {
+            checks.push(CheckItem {
+                title: "Profil User Android".into(),
+                level: CheckLevel::Pass,
+                detail: "Single user (User 0) aktif.".into(),
+                fix_hint: None,
+            });
+        }
+
+        match os_flavor {
+            OsFlavor::HyperOS | OsFlavor::Miui => {
+                checks.push(CheckItem {
+                    title: format!("Deteksi ROM: {os_display}"),
+                    level: CheckLevel::Pass,
+                    detail: "Profil keamanan Xiaomi/HyperOS aktif — paket rawan bootloop (SecurityCenter, FindDevice, PackageInstaller, GPU Driver, Daemon) otomatis dikunci.".into(),
+                    fix_hint: None,
+                });
+            }
+            OsFlavor::OneUi | OsFlavor::ColorOs | OsFlavor::FuntouchOs | OsFlavor::Transsion => {
+                checks.push(CheckItem {
+                    title: format!("Deteksi ROM: {os_display}"),
+                    level: CheckLevel::Pass,
+                    detail: format!(
+                        "Preset khusus {} & proteksi launcher sistem aktif.",
+                        os_flavor.label()
+                    ),
+                    fix_hint: None,
+                });
+            }
+            _ => {
+                checks.push(CheckItem {
+                    title: format!("Deteksi ROM: {os_display}"),
+                    level: CheckLevel::Info,
+                    detail: "Gunakan preset Universal atau sinkronisasi database UAD-ng untuk cakupan paket penuh.".into(),
+                    fix_hint: None,
+                });
+            }
+        }
+
+        checks.push(CheckItem {
+            title: "Keamanan Bootloader / Non-Root".into(),
+            level: CheckLevel::Info,
+            detail: format!(
+                "Verified Boot: '{}' — Debloat ADB bekerja 100% tanpa root & tanpa unlock bootloader (partisi sistem tetap utuh).",
+                bootloader_state
+            ),
+            fix_hint: None,
+        });
+
+        let storage = self
+            .shell(&summary.serial, &["df", "-h", "/data"])
+            .ok()
+            .and_then(|s| parse_df_data(&s));
+
+        let compatibility = if has_fail {
+            CompatibilityStatus::Unsupported
+        } else if has_warn {
+            CompatibilityStatus::Partial
+        } else {
+            CompatibilityStatus::Supported
+        };
+
+        DeviceInfo {
+            serial: summary.serial.clone(),
+            connection_state: summary.state.clone(),
+            manufacturer,
+            brand,
+            model,
+            device_codename,
+            product_name,
+            android_version,
+            sdk_int,
+            build_incremental,
+            os_flavor,
+            os_display,
+            bootloader_state,
+            users,
+            storage,
+            mdm_detected,
+            can_restore_existing,
+            compatibility,
+            checks,
+        }
+    }
+
+    pub fn scan_packages(
+        &self,
+        serial: &str,
+        include_usage: bool,
+        uad_db: &HashMap<String, KnownPackageMeta>,
+    ) -> Result<Vec<PackageEntry>, String> {
+        let third_out = self.shell(serial, &["pm", "list", "packages", "-3", "-i", "-f"])?;
+        let sys_out = self.shell(serial, &["pm", "list", "packages", "-s", "-f"])?;
+        let disabled_out = self
+            .shell(serial, &["pm", "list", "packages", "-d"])
+            .unwrap_or_default();
+        let all_u_out = self
+            .shell(serial, &["pm", "list", "packages", "-u", "-f"])
+            .unwrap_or_default();
+
+        let disabled_set: HashSet<String> = disabled_out
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix("package:")
+                    .map(|s| s.trim().to_string())
+            })
+            .collect();
+
+        let mut map: BTreeMap<String, PackageEntry> = BTreeMap::new();
+
+        for line in third_out.lines() {
+            if let Some((path, pkg, inst)) = parse_pm_list_line(line) {
+                let is_disabled = disabled_set.contains(&pkg);
+                map.insert(
+                    pkg.clone(),
+                    PackageEntry {
+                        package_name: pkg,
+                        apk_path: path,
+                        is_system: false,
+                        is_installed_u0: true,
+                        is_disabled,
+                        installer: inst,
+                        first_install_time: None,
+                        last_used: None,
+                        launch_count: 0,
+                        is_game_flag: false,
+                        known_meta: None,
+                        auto_flag_reason: None,
+                    },
+                );
+            }
+        }
+
+        for line in sys_out.lines() {
+            if let Some((path, pkg, inst)) = parse_pm_list_line(line) {
+                let is_disabled = disabled_set.contains(&pkg);
+                map.entry(pkg.clone()).or_insert_with(|| PackageEntry {
+                    package_name: pkg,
+                    apk_path: path,
+                    is_system: true,
+                    is_installed_u0: true,
+                    is_disabled,
+                    installer: inst,
+                    first_install_time: None,
+                    last_used: None,
+                    launch_count: 0,
+                    is_game_flag: false,
+                    known_meta: None,
+                    auto_flag_reason: None,
+                });
+            }
+        }
+
+        for line in all_u_out.lines() {
+            if let Some((path, pkg, _)) = parse_pm_list_line(line) {
+                map.entry(pkg.clone()).or_insert_with(|| PackageEntry {
+                    package_name: pkg,
+                    apk_path: path,
+                    is_system: true,
+                    is_installed_u0: false,
+                    is_disabled: false,
+                    installer: None,
+                    first_install_time: None,
+                    last_used: None,
+                    launch_count: 0,
+                    is_game_flag: false,
+                    known_meta: None,
+                    auto_flag_reason: None,
+                });
+            }
+        }
+
+        if let Ok(dump) = self.shell(serial, &["dumpsys", "package", "packages"]) {
+            enrich_from_dumpsys_packages(&dump, &mut map);
+        }
+
+        if include_usage && let Ok(usage) = self.shell(serial, &["dumpsys", "usagestats"]) {
+            enrich_from_usagestats(&usage, &mut map);
+        }
+
+        for entry in map.values_mut() {
+            entry.known_meta = lookup_package_meta_with_uad(&entry.package_name, uad_db);
+            entry.auto_flag_reason = detect_auto_game_or_bloat(
+                &entry.package_name,
+                entry.is_system,
+                entry.is_game_flag,
+                entry.installer.as_deref(),
+            );
+        }
+
+        let mut list: Vec<PackageEntry> = map.into_values().collect();
+        list.sort_by(|a, b| {
+            a.effective_safety()
+                .cmp(&b.effective_safety())
+                .then_with(|| b.is_game_detected().cmp(&a.is_game_detected()))
+                .then_with(|| a.package_name.cmp(&b.package_name))
+        });
+        Ok(list)
+    }
+
+    pub fn execute_package_action(
+        &self,
+        serial: &str,
+        entry: &PackageEntry,
+        action: DebloatAction,
+        dry_run: bool,
+        auto_backup_apk: bool,
+    ) -> ActionResultRecord {
+        let label = entry.display_label();
+
+        if matches!(
+            action,
+            DebloatAction::UninstallUser0 | DebloatAction::Disable
+        ) && entry.effective_safety().is_blocked()
+        {
+            return ActionResultRecord {
+                package_name: entry.package_name.clone(),
+                label,
+                action,
+                success: false,
+                raw_output: "DIBLOKIR OLEH COLKEAPP: Paket kritis berisiko bootloop/rusak sistem."
+                    .into(),
+                is_system: entry.is_system,
+                restored: false,
+                backup_apk_dir: None,
+            };
+        }
+
+        if dry_run {
+            let backup_note = if matches!(action, DebloatAction::UninstallUser0)
+                && !entry.is_system
+                && auto_backup_apk
+            {
+                " (+ auto-backup APK)"
+            } else {
+                ""
+            };
+            let simulated_cmd = match action {
+                DebloatAction::UninstallUser0 if entry.is_system => {
+                    format!("[DRY RUN] pm uninstall -k --user 0 {}", entry.package_name)
+                }
+                DebloatAction::UninstallUser0 => {
+                    format!(
+                        "[DRY RUN] pm uninstall --user 0 {}{backup_note}",
+                        entry.package_name
+                    )
+                }
+                DebloatAction::Disable => {
+                    format!("[DRY RUN] pm disable-user --user 0 {}", entry.package_name)
+                }
+                DebloatAction::Enable => {
+                    format!("[DRY RUN] pm enable --user 0 {}", entry.package_name)
+                }
+                DebloatAction::RestoreExisting => {
+                    format!(
+                        "[DRY RUN] cmd package install-existing {}",
+                        entry.package_name
+                    )
+                }
+            };
+            return ActionResultRecord {
+                package_name: entry.package_name.clone(),
+                label,
+                action,
+                success: true,
+                raw_output: simulated_cmd,
+                is_system: entry.is_system,
+                restored: matches!(
+                    action,
+                    DebloatAction::RestoreExisting | DebloatAction::Enable
+                ),
+                backup_apk_dir: None,
+            };
+        }
+
+        // Auto-backup 3rd-party APK(s) before uninstalling so even non-system apps can 1-Click Restore!
+        let mut backup_apk_dir = None;
+        if matches!(action, DebloatAction::UninstallUser0)
+            && !entry.is_system
+            && auto_backup_apk
+            && let Ok(dir) = self.backup_package_apks(serial, &entry.package_name)
+        {
+            backup_apk_dir = Some(dir.to_string_lossy().to_string());
+        }
+
+        let res = match action {
+            DebloatAction::UninstallUser0 => {
+                if entry.is_system {
+                    self.shell(
+                        serial,
+                        &["pm", "uninstall", "-k", "--user", "0", &entry.package_name],
+                    )
+                } else {
+                    self.shell(
+                        serial,
+                        &["pm", "uninstall", "--user", "0", &entry.package_name],
+                    )
+                }
+            }
+            DebloatAction::Disable => self.shell(
+                serial,
+                &["pm", "disable-user", "--user", "0", &entry.package_name],
+            ),
+            DebloatAction::Enable => self.shell(
+                serial,
+                &["pm", "enable", "--user", "0", &entry.package_name],
+            ),
+            DebloatAction::RestoreExisting => {
+                let first = self.shell(
+                    serial,
+                    &[
+                        "cmd",
+                        "package",
+                        "install-existing",
+                        "--user",
+                        "0",
+                        &entry.package_name,
+                    ],
+                );
+                match first {
+                    Ok(out) if out.to_lowercase().contains("installed") => {
+                        let _ = self.shell(
+                            serial,
+                            &["pm", "enable", "--user", "0", &entry.package_name],
+                        );
+                        Ok(out)
+                    }
+                    _ => {
+                        let fallback =
+                            self.shell(serial, &["pm", "install-existing", &entry.package_name]);
+                        if fallback.is_ok() {
+                            let _ = self.shell(
+                                serial,
+                                &["pm", "enable", "--user", "0", &entry.package_name],
+                            );
+                        }
+                        fallback
+                    }
+                }
+            }
+        };
+
+        match res {
+            Ok(out) => {
+                let trimmed = out.trim().to_string();
+                let lower = trimmed.to_lowercase();
+                let ok = match action {
+                    DebloatAction::UninstallUser0 => lower.contains("success"),
+                    DebloatAction::Disable => {
+                        lower.contains("new state: disabled") || lower.contains("success")
+                    }
+                    DebloatAction::Enable => {
+                        lower.contains("new state: enabled") || lower.contains("success")
+                    }
+                    DebloatAction::RestoreExisting => {
+                        lower.contains("installed") || lower.contains("success")
+                    }
+                };
+                ActionResultRecord {
+                    package_name: entry.package_name.clone(),
+                    label,
+                    action,
+                    success: ok,
+                    raw_output: trimmed,
+                    is_system: entry.is_system,
+                    restored: ok
+                        && matches!(
+                            action,
+                            DebloatAction::RestoreExisting | DebloatAction::Enable
+                        ),
+                    backup_apk_dir,
+                }
+            }
+            Err(err) => ActionResultRecord {
+                package_name: entry.package_name.clone(),
+                label,
+                action,
+                success: false,
+                raw_output: err,
+                is_system: entry.is_system,
+                restored: false,
+                backup_apk_dir,
+            },
+        }
+    }
+
+    /// Restores system packages via `install-existing`, OR 3rd-party packages via backed-up `.apk`s!
+    pub fn restore_record(
+        &self,
+        serial: &str,
+        rec: &ActionResultRecord,
+        dry_run: bool,
+    ) -> ActionResultRecord {
+        // 3rd-party restore from backed-up APK directory
+        if !rec.is_system
+            && rec.action == DebloatAction::UninstallUser0
+            && let Some(dir_str) = &rec.backup_apk_dir
+        {
+            let dir = Path::new(dir_str);
+            let apks = collect_apk_files(dir);
+            if !apks.is_empty() {
+                if dry_run {
+                    return ActionResultRecord {
+                        package_name: rec.package_name.clone(),
+                        label: rec.label.clone(),
+                        action: DebloatAction::RestoreExisting,
+                        success: true,
+                        raw_output: format!(
+                            "[DRY RUN] adb install ({} APK dari backup)",
+                            apks.len()
+                        ),
+                        is_system: false,
+                        restored: true,
+                        backup_apk_dir: rec.backup_apk_dir.clone(),
+                    };
+                }
+
+                let mut args: Vec<String> = vec!["-s".into(), serial.into()];
+                if apks.len() == 1 {
+                    args.push("install".into());
+                    args.push("-r".into());
+                    args.push(apks[0].clone());
+                } else {
+                    args.push("install-multiple".into());
+                    args.push("-r".into());
+                    args.extend(apks);
+                }
+                let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                return match self.run(&arg_refs) {
+                    Ok(out) => {
+                        let ok = out.to_lowercase().contains("success");
+                        ActionResultRecord {
+                            package_name: rec.package_name.clone(),
+                            label: rec.label.clone(),
+                            action: DebloatAction::RestoreExisting,
+                            success: ok,
+                            raw_output: out.trim().to_string(),
+                            is_system: false,
+                            restored: ok,
+                            backup_apk_dir: rec.backup_apk_dir.clone(),
+                        }
+                    }
+                    Err(e) => ActionResultRecord {
+                        package_name: rec.package_name.clone(),
+                        label: rec.label.clone(),
+                        action: DebloatAction::RestoreExisting,
+                        success: false,
+                        raw_output: e,
+                        is_system: false,
+                        restored: false,
+                        backup_apk_dir: rec.backup_apk_dir.clone(),
+                    },
+                };
+            }
+        }
+
+        let dummy = PackageEntry {
+            package_name: rec.package_name.clone(),
+            apk_path: String::new(),
+            is_system: rec.is_system,
+            is_installed_u0: false,
+            is_disabled: rec.action == DebloatAction::Disable,
+            installer: None,
+            first_install_time: None,
+            last_used: None,
+            launch_count: 0,
+            is_game_flag: false,
+            known_meta: lookup_package_meta(&rec.package_name),
+            auto_flag_reason: None,
+        };
+        let action = if rec.action == DebloatAction::Disable {
+            DebloatAction::Enable
+        } else {
+            DebloatAction::RestoreExisting
+        };
+        let mut out = self.execute_package_action(serial, &dummy, action, dry_run, false);
+        if !rec.label.is_empty() {
+            out.label = rec.label.clone();
+        }
+        out.backup_apk_dir = rec.backup_apk_dir.clone();
+        out
+    }
+}
+
+pub fn collect_apk_files(dir: &Path) -> Vec<String> {
+    let mut apks = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("apk") {
+                apks.push(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    apks.sort();
+    apks
+}
+
+/// Cross-platform ADB binary discovery (ColkeApp managed > macOS/Windows/Linux SDK > PATH).
+pub fn find_adb_binary() -> Option<String> {
+    let managed = managed_adb_path();
+    if managed.is_file() {
+        return Some(managed.to_string_lossy().to_string());
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        #[cfg(target_os = "macos")]
+        {
+            candidates.push(
+                home.join("Library/Android/sdk/platform-tools/adb")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(local_app) = dirs::data_local_dir() {
+                candidates.push(
+                    local_app
+                        .join("Android\\Sdk\\platform-tools\\adb.exe")
+                        .to_string_lossy()
+                        .to_string(),
+                );
+            }
+            candidates.push(
+                home.join("AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            candidates.push(
+                home.join("Android/Sdk/platform-tools/adb")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    candidates.extend([
+        "/opt/homebrew/bin/adb".to_string(),
+        "/usr/local/bin/adb".to_string(),
+        "/opt/homebrew/Caskroom/android-platform-tools/latest/platform-tools/adb".to_string(),
+    ]);
+
+    #[cfg(target_os = "linux")]
+    candidates.extend(["/usr/bin/adb".to_string(), "/usr/local/bin/adb".to_string()]);
+
+    for path in candidates {
+        if Path::new(&path).is_file() {
+            return Some(path);
+        }
+    }
+
+    let lookup_cmd = if cfg!(target_os = "windows") {
+        "where"
+    } else {
+        "which"
+    };
+    if let Ok(output) = Command::new(lookup_cmd).arg("adb").output()
+        && output.status.success()
+        && let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
+    {
+        let p = first.trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
+/// Opens a file or folder in Finder (macOS), Explorer (Windows), or File Manager (Linux).
+pub fn reveal_in_file_manager(path: &Path, is_file: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        if is_file {
+            let _ = Command::new("open").arg("-R").arg(path).spawn();
+        } else {
+            let _ = Command::new("open").arg(path).spawn();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if is_file {
+            let _ = Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        } else {
+            let _ = Command::new("explorer").arg(path).spawn();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target = if is_file {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+pub fn parse_adb_devices(output: &str) -> Vec<AdbDeviceSummary> {
+    let mut devices = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*')
+        {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else {
+            continue;
+        };
+        let Some(state_str) = parts.next() else {
+            continue;
+        };
+        let state = match state_str {
+            "device" => AdbConnectionState::Device,
+            "unauthorized" => AdbConnectionState::Unauthorized,
+            "offline" => AdbConnectionState::Offline,
+            other => AdbConnectionState::Other(other.to_string()),
+        };
+
+        let mut product = None;
+        let mut model = None;
+        let mut device_codename = None;
+        let mut transport_id = None;
+
+        for token in parts {
+            if let Some(v) = token.strip_prefix("product:") {
+                product = Some(v.to_string());
+            } else if let Some(v) = token.strip_prefix("model:") {
+                model = Some(v.to_string());
+            } else if let Some(v) = token.strip_prefix("device:") {
+                device_codename = Some(v.to_string());
+            } else if let Some(v) = token.strip_prefix("transport_id:") {
+                transport_id = Some(v.to_string());
+            }
+        }
+
+        devices.push(AdbDeviceSummary {
+            serial: serial.to_string(),
+            state,
+            product,
+            model,
+            device_codename,
+            transport_id,
+        });
+    }
+    devices
+}
+
+fn parse_getprop(output: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((key, val_part)) = rest.split_once("]: [")
+            && let Some(val) = val_part.strip_suffix(']')
+        {
+            map.insert(key.to_string(), val.to_string());
+        }
+    }
+    map
+}
+
+fn detect_os_flavor(
+    props: &HashMap<String, String>,
+    brand: &str,
+    incremental: &str,
+) -> (OsFlavor, String) {
+    let brand_l = brand.to_lowercase();
+    if let Some(mi_os) = props.get("ro.mi.os.version.name")
+        && !mi_os.is_empty()
+    {
+        return (
+            OsFlavor::HyperOS,
+            format!("HyperOS {mi_os} ({incremental})"),
+        );
+    }
+    if incremental.starts_with("OS")
+        && (brand_l.contains("xiaomi") || brand_l.contains("redmi") || brand_l.contains("poco"))
+    {
+        return (OsFlavor::HyperOS, format!("HyperOS ({incremental})"));
+    }
+    if let Some(miui) = props.get("ro.miui.ui.version.name")
+        && !miui.is_empty()
+    {
+        return (OsFlavor::Miui, format!("MIUI {miui} ({incremental})"));
+    }
+    if let Some(oneui) = props.get("ro.build.version.oneui")
+        && !oneui.is_empty()
+    {
+        return (OsFlavor::OneUi, format!("Samsung One UI ({oneui})"));
+    }
+    if brand_l.contains("samsung") {
+        return (OsFlavor::OneUi, format!("Samsung One UI ({incremental})"));
+    }
+    if brand_l.contains("infinix") || brand_l.contains("tecno") || brand_l.contains("itel") {
+        let os = props
+            .get("ro.os_product.version")
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| incremental.to_string());
+        return (OsFlavor::Transsion, format!("Transsion XOS/HiOS ({os})"));
+    }
+    if brand_l.contains("oppo") || brand_l.contains("realme") || brand_l.contains("oneplus") {
+        return (
+            OsFlavor::ColorOs,
+            format!("ColorOS / OxygenOS ({incremental})"),
+        );
+    }
+    if brand_l.contains("vivo") || brand_l.contains("iqoo") {
+        return (
+            OsFlavor::FuntouchOs,
+            format!("Vivo Funtouch OS ({incremental})"),
+        );
+    }
+    if brand_l.contains("motorola") || brand_l.contains("moto") {
+        return (OsFlavor::Motorola, format!("Motorola ({incremental})"));
+    }
+    if brand_l.contains("nothing") {
+        return (OsFlavor::Nothing, format!("Nothing OS ({incremental})"));
+    }
+    if brand_l.contains("google") {
+        return (
+            OsFlavor::StockAndroid,
+            format!("Pixel / Stock ({incremental})"),
+        );
+    }
+    (OsFlavor::Other, format!("{brand} ({incremental})"))
+}
+
+fn parse_users(output: &str) -> Vec<UserProfileInfo> {
+    let mut users = Vec::new();
+    for line in output.lines() {
+        let t = line.trim();
+        if let Some(start) = t.find("UserInfo{")
+            && let Some(end) = t[start..].find('}')
+        {
+            let inner = &t[start + 9..start + end];
+            let parts: Vec<&str> = inner.split(':').collect();
+            if parts.len() >= 2
+                && let Ok(id) = parts[0].parse::<u32>()
+            {
+                users.push(UserProfileInfo {
+                    id,
+                    name: parts[1].to_string(),
+                    running: t.contains("running"),
+                });
+            }
+        }
+    }
+    users
+}
+
+fn parse_df_data(output: &str) -> Option<StorageInfo> {
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 5 {
+            let pct = cols[4].trim_end_matches('%').parse::<u8>().unwrap_or(0);
+            return Some(StorageInfo {
+                size: cols[1].to_string(),
+                used: cols[2].to_string(),
+                available: cols[3].to_string(),
+                use_percent: pct,
+            });
+        }
+    }
+    None
+}
+
+pub fn parse_pm_list_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let rest = line.trim().strip_prefix("package:")?;
+    let (main_part, installer) = if let Some((left, inst_part)) = rest.split_once("installer=") {
+        let inst = inst_part.trim();
+        let inst_opt = if inst.is_empty() || inst == "null" {
+            None
+        } else {
+            Some(inst.to_string())
+        };
+        (left.trim(), inst_opt)
+    } else {
+        (rest.trim(), None)
+    };
+
+    let (apk_path, pkg) = main_part.rsplit_once('=')?;
+    if pkg.is_empty() {
+        return None;
+    }
+    Some((apk_path.to_string(), pkg.to_string(), installer))
+}
+
+fn enrich_from_dumpsys_packages(dump: &str, map: &mut BTreeMap<String, PackageEntry>) {
+    let active_section = dump
+        .split("\nHidden system packages:")
+        .next()
+        .unwrap_or(dump);
+
+    let mut current_pkg: Option<String> = None;
+    let mut in_user0 = false;
+
+    for line in active_section.lines() {
+        if let Some(rest) = line.strip_prefix("  Package [") {
+            if let Some((pkg, _)) = rest.split_once(']') {
+                current_pkg = Some(pkg.to_string());
+                in_user0 = false;
+            }
+            continue;
+        }
+        let Some(pkg) = current_pkg.as_deref() else {
+            continue;
+        };
+        let Some(entry) = map.get_mut(pkg) else {
+            continue;
+        };
+
+        let trimmed = line.trim();
+        if let Some(flags) = trimmed.strip_prefix("flags=[") {
+            if flags.contains("IS_GAME") {
+                entry.is_game_flag = true;
+            }
+        } else if let Some(cat) = trimmed.strip_prefix("category=") {
+            if cat.trim() == "0" {
+                entry.is_game_flag = true;
+            }
+        } else if let Some(inst) = trimmed.strip_prefix("installerPackageName=") {
+            let v = inst.trim();
+            if entry.installer.is_none() && !v.is_empty() && v != "null" {
+                entry.installer = Some(v.to_string());
+            }
+        } else if trimmed.starts_with("User 0:") {
+            in_user0 = true;
+        } else if trimmed.starts_with("User ") {
+            in_user0 = false;
+        } else if in_user0 && let Some(ts) = trimmed.strip_prefix("firstInstallTime=") {
+            entry.first_install_time = Some(ts.trim().to_string());
+        }
+    }
+}
+
+fn enrich_from_usagestats(usage: &str, map: &mut BTreeMap<String, PackageEntry>) {
+    let u0 = usage.split("\nuser=999").next().unwrap_or(usage);
+    let Some(idx) = u0.find("In-memory yearly stats") else {
+        return;
+    };
+    let section = &u0[idx..];
+
+    for line in section.lines() {
+        if let Some(p_idx) = line.find("package=") {
+            let rest = &line[p_idx + 8..];
+            let pkg = rest.split_whitespace().next().unwrap_or("");
+            let Some(entry) = map.get_mut(pkg) else {
+                continue;
+            };
+            if let Some(lc) = extract_attr(line, "appLaunchCount=")
+                && let Ok(n) = lc.parse::<u32>()
+                && n > entry.launch_count
+            {
+                entry.launch_count = n;
+            }
+            if let Some(lt) = extract_quoted_attr(line, "lastTimeUsed=\"")
+                && !lt.starts_with("1970")
+            {
+                let replace = entry
+                    .last_used
+                    .as_deref()
+                    .map(|cur| lt > cur)
+                    .unwrap_or(true);
+                if replace {
+                    entry.last_used = Some(lt.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn extract_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let idx = line.find(key)?;
+    line[idx + key.len()..].split_whitespace().next()
+}
+
+fn extract_quoted_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let idx = line.find(key)?;
+    let rest = &line[idx + key.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pm_list_with_base64_padding_and_installer() {
+        let line = "package:/data/app/~~FRLi0Fav-AcZ6_5IXdKsdg==/com.nebula.mahjongtile-uXxL2wTVGlfsGF_nJOLSqw==/base.apk=com.nebula.mahjongtile  installer=com.xiaomi.mipicks";
+        let (path, pkg, inst) = parse_pm_list_line(line).unwrap();
+        assert_eq!(pkg, "com.nebula.mahjongtile");
+        assert_eq!(inst.as_deref(), Some("com.xiaomi.mipicks"));
+        assert!(path.ends_with("/base.apk"));
+    }
+
+    #[test]
+    fn parses_usb_and_wireless_adb_devices() {
+        let out = "List of devices attached\n597DYL7X5DYDTGNZ device usb:1-1 product:aristotle_id model:2306EPN60G device:aristotle transport_id:6\n192.168.1.45:37891 device model:Infinix_X6833\nABCD1234 unauthorized\n";
+        let devs = parse_adb_devices(out);
+        assert_eq!(devs.len(), 3);
+        assert!(!devs[0].is_wireless());
+        assert!(devs[1].is_wireless());
+        assert!(devs[1].display_name().contains("[Wi-Fi]"));
+        assert_eq!(devs[2].state, AdbConnectionState::Unauthorized);
+    }
+
+    #[test]
+    fn detects_transsion_and_hyperos_flavors() {
+        let mut p = HashMap::new();
+        p.insert("ro.mi.os.version.name".into(), "OS3.0".into());
+        let (fl, _) = detect_os_flavor(&p, "Xiaomi", "OS3.0.301.0.WMFIDXM");
+        assert_eq!(fl, OsFlavor::HyperOS);
+
+        let p2 = HashMap::new();
+        let (fl2, _) = detect_os_flavor(&p2, "Infinix", "X6833-V123");
+        assert_eq!(fl2, OsFlavor::Transsion);
+    }
+}
