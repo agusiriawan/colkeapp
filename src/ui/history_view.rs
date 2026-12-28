@@ -3,8 +3,11 @@ use crate::app::{ActiveTab, ColkeApp, PackageFilter};
 use crate::history::{history_dir, write_device_report};
 use crate::i18n::tr;
 use crate::models::{ActionResultRecord, DebloatAction, format_bytes};
-use crate::ui::{badge, card_frame, kpi_card, primary_button, status_dot, subtle_card_frame};
-use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
+use crate::ui::{
+    DeckCardSpec, ToolIconKind, badge, card_frame, deck_card, primary_button, subtle_card_frame,
+    tool_icon,
+};
+use egui::{CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Stroke, Ui};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -14,20 +17,28 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "History Perangkat & 1-Click Restore",
+                        "Device History & 1-Click Restore",
+                    ))
+                    .size(19.0)
+                    .strong(),
+                );
+                badge(
+                    ui,
+                    tr(lang, "BACKUP PERMANEN", "PERSISTENT HISTORY"),
+                    c.accent,
+                    c.blue_bg,
+                );
+            });
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "History Perangkat & Restore",
-                    "Device History & 1-Click Restore",
-                ))
-                .size(19.0)
-                .strong(),
-            );
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Riwayat permanen setiap HP beserta daftar paket yang didebloat, backup .apk, dan export laporan.",
-                    "Permanent history of every device debloated, backed-up .apk packages, 1-click restore, and reports.",
+                    "Riwayat permanen setiap HP, Snapshot Diff (Sebelum vs Sekarang), backup .apk, serta export/import Full Backup (.zip).",
+                    "Permanent history of every device, Snapshot Diff (Before vs Now), .apk backups, and portable Full Backup (.zip).",
                 ))
                 .size(12.0)
                 .color(c.muted),
@@ -48,14 +59,19 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             {
                 app.show_import_backup_bar = !app.show_import_backup_bar;
             }
-            if ui
-                .button(tr(lang, "Export Full Backup (.zip)", "Export Backup (.zip)"))
-                .on_hover_text(tr(
-                    lang,
-                    "Backup history.json, settings, custom preset, dan seluruh folder apk_backups ke 1 file ZIP.",
-                    "Archive history.json, settings, custom presets, and apk_backups into a portable ZIP.",
-                ))
-                .clicked()
+            if primary_button(
+                ui,
+                &c,
+                tr(lang, "Export Full Backup (.zip)", "Export Backup (.zip)"),
+                true,
+                c.accent_btn,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Backup history.json, settings, custom preset, dan seluruh folder apk_backups ke 1 file ZIP.",
+                "Archive history.json, settings, custom presets, and apk_backups into a portable ZIP.",
+            ))
+            .clicked()
             {
                 app.export_full_backup_now();
             }
@@ -107,24 +123,31 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     if app.history.devices.is_empty() {
         card_frame(&c).show(ui, |ui| {
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Belum ada riwayat perangkat tersimpan.",
-                    "No device history saved yet.",
-                ))
-                .size(15.0)
-                .strong(),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Begitu HP Android dipindai atau didebloat, profil & daftar paketnya otomatis tersimpan di sini.",
-                    "As soon as an Android device is scanned or debloated, its profile and removed packages are saved here.",
-                ))
-                .color(c.text_secondary),
-            );
+            ui.vertical_centered(|ui| {
+                ui.add_space(22.0);
+                tool_icon(ui, ToolIconKind::HistoryClock, 50.0, c.accent, c.blue_bg, true);
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Belum ada riwayat perangkat tersimpan.",
+                        "No device history saved yet.",
+                    ))
+                    .size(15.0)
+                    .strong(),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Begitu HP Android dipindai atau didebloat, profil & daftar paketnya otomatis tersimpan di sini.",
+                        "As soon as an Android device is scanned or debloated, its profile and removed packages are saved here.",
+                    ))
+                    .size(12.0)
+                    .color(c.text_secondary),
+                );
+                ui.add_space(18.0);
+            });
         });
         return;
     }
@@ -153,9 +176,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let mut select_in_packages: Vec<String> = Vec::new();
 
     ui.horizontal_top(|ui| {
-        // Left Master List
+        // Left Master List with Vector Smartphone Squircle Icons
         ui.allocate_ui_with_layout(
-            egui::vec2(256.0, ui.available_height()),
+            egui::vec2(268.0, ui.available_height()),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.label(
@@ -179,9 +202,17 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             let is_online = connected_serial.as_deref() == Some(ser);
                             let debloated_n = dev.active_debloated_packages().len();
 
-                            let fill = if is_sel { c.blue_bg } else { c.bg_card };
+                            let fill = if is_sel {
+                                if c.dark {
+                                    egui::Color32::from_rgb(24, 33, 47)
+                                } else {
+                                    egui::Color32::from_rgb(242, 248, 255)
+                                }
+                            } else {
+                                c.bg_card
+                            };
                             let stroke = if is_sel {
-                                Stroke::new(1.4, c.accent)
+                                Stroke::new(1.5, c.accent)
                             } else {
                                 Stroke::new(1.0, c.border)
                             };
@@ -189,32 +220,46 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             let resp = Frame::new()
                                 .fill(fill)
                                 .stroke(stroke)
-                                .corner_radius(CornerRadius::same(9))
+                                .corner_radius(CornerRadius::same(10))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
-                                    ui.set_min_width(232.0);
+                                    ui.set_min_width(244.0);
                                     ui.horizontal(|ui| {
-                                        status_dot(
+                                        tool_icon(
                                             ui,
+                                            ToolIconKind::Smartphone,
+                                            34.0,
                                             if is_online { c.green } else { c.muted },
-                                            3.5,
+                                            if is_online { c.green_bg } else { c.bg_card_alt },
+                                            is_sel,
                                         );
-                                        ui.label(
-                                            RichText::new(format!("{} {}", dev.brand, dev.model))
-                                                .strong()
-                                                .size(13.0),
-                                        );
+                                        ui.add_space(4.0);
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        dev.brand, dev.model
+                                                    ))
+                                                    .strong()
+                                                    .size(13.0),
+                                                );
+                                                if is_online {
+                                                    badge(ui, "LIVE", c.green, c.green_bg);
+                                                }
+                                            });
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} • {}",
+                                                    dev.device_codename, dev.serial
+                                                ))
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(c.muted),
+                                            );
+                                        });
                                     });
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} • {}",
-                                            dev.device_codename, dev.serial
-                                        ))
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(c.muted),
-                                    );
-                                    ui.add_space(5.0);
+                                    ui.add_space(7.0);
                                     ui.horizontal(|ui| {
                                         badge(
                                             ui,
@@ -223,24 +268,51 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                                 tr(lang, "terdebloat", "debloated")
                                             ),
                                             if debloated_n > 0 { c.amber } else { c.green },
-                                            if debloated_n > 0 { c.amber_bg } else { c.green_bg },
+                                            if debloated_n > 0 {
+                                                c.amber_bg
+                                            } else {
+                                                c.green_bg
+                                            },
                                         );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {}",
-                                                dev.total_sessions_executed(),
-                                                tr(lang, "sesi", "sessions")
-                                            ))
-                                            .size(11.0)
-                                            .color(c.muted),
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        dev.total_sessions_executed(),
+                                                        tr(lang, "sesi", "sessions")
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(c.muted),
+                                                );
+                                            },
                                         );
                                     });
                                 });
 
-                            if resp.response.interact(egui::Sense::click()).clicked() {
+                            if is_sel {
+                                let r = resp.response.rect;
+                                let bar = egui::Rect::from_min_max(
+                                    Pos2::new(r.left() + 1.0, r.top() + 12.0),
+                                    Pos2::new(r.left() + 4.0, r.bottom() - 12.0),
+                                );
+                                ui.painter()
+                                    .rect_filled(bar, CornerRadius::same(2), c.accent);
+                            }
+
+                            let click_resp = ui.interact(
+                                resp.response.rect,
+                                ui.scope_id().with(("hist_dev_card", ser)),
+                                egui::Sense::click(),
+                            );
+                            if click_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if click_resp.clicked() {
                                 app.selected_history_serial = Some(ser.clone());
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(7.0);
                         }
                     });
             },
@@ -264,13 +336,57 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 .filter(|r| is_record_restorable(r))
                 .cloned()
                 .collect();
+            let debloated_bytes: u64 = active_debloated.iter().map(|r| r.size_bytes).sum();
+
+            // Precompute Snapshot Diff metrics so the top Deck Card is live & informative!
+            let (newly_installed_names, removed_count) =
+                if is_online && !dev.initial_packages_snapshot.is_empty() && !app.packages.is_empty()
+                {
+                    let initial_set: HashSet<&str> = dev
+                        .initial_packages_snapshot
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect();
+                    let current_set: HashSet<&str> = app
+                        .packages
+                        .iter()
+                        .filter(|p| p.is_installed_u0)
+                        .map(|p| p.package_name.as_str())
+                        .collect();
+                    let new_n: Vec<String> = app
+                        .packages
+                        .iter()
+                        .filter(|p| {
+                            p.is_installed_u0 && !initial_set.contains(p.package_name.as_str())
+                        })
+                        .map(|p| p.package_name.clone())
+                        .collect();
+                    let rem_n = dev
+                        .initial_packages_snapshot
+                        .iter()
+                        .filter(|pkg| !current_set.contains(pkg.as_str()))
+                        .count();
+                    (new_n, rem_n)
+                } else {
+                    (Vec::new(), 0)
+                };
 
             ScrollArea::vertical()
                 .id_salt("history_detail_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Selected Device Hero Card
                     card_frame(&c).show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            tool_icon(
+                                ui,
+                                ToolIconKind::Smartphone,
+                                40.0,
+                                if is_online { c.green } else { c.muted },
+                                if is_online { c.green_bg } else { c.bg_card_alt },
+                                is_online,
+                            );
+                            ui.add_space(4.0);
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
@@ -294,68 +410,160 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 );
                             });
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .button(tr(lang, "Export Laporan (.md)", "Export Report (.md)"))
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .button(tr(
+                                            lang,
+                                            "Export Laporan (.md)",
+                                            "Export Report (.md)",
+                                        ))
+                                        .clicked()
+                                    {
+                                        export_serial = Some(dev.serial.clone());
+                                    }
+                                    if primary_button(
+                                        ui,
+                                        &c,
+                                        &format!(
+                                            "{} ({})",
+                                            tr(lang, "Restore Semua", "Restore All"),
+                                            restorable.len()
+                                        ),
+                                        is_online && !busy && !restorable.is_empty(),
+                                        c.accent_btn,
+                                    )
                                     .clicked()
-                                {
-                                    export_serial = Some(dev.serial.clone());
-                                }
-                                if primary_button(
-                                    ui,
-                                    &c,
-                                    &format!(
-                                        "{} ({})",
-                                        tr(lang, "Restore Semua", "Restore All"),
-                                        restorable.len()
-                                    ),
-                                    is_online && !busy && !restorable.is_empty(),
-                                    c.accent_btn,
-                                )
-                                .clicked()
-                                {
-                                    restore_all_request =
-                                        Some((dev.serial.clone(), restorable.clone()));
-                                }
-                            });
+                                    {
+                                        restore_all_request =
+                                            Some((dev.serial.clone(), restorable.clone()));
+                                    }
+                                },
+                            );
                         });
                     });
 
                     ui.add_space(10.0);
 
+                    // 3 Proportional Studio Deck Cards (consistent with Tools, Device Check, Presets & Packages!)
                     ui.columns(3, |cols| {
-                        kpi_card(
-                            &mut cols[0],
-                            &c,
-                            tr(lang, "PAKET TERDEBLOAT", "DEBLOATED PACKAGES"),
-                            &format!("{}", active_debloated.len()),
-                            tr(lang, "Saat ini dihapus / nonaktif", "Currently removed / disabled"),
-                            if active_debloated.is_empty() { c.muted } else { c.amber },
-                        );
-                        kpi_card(
-                            &mut cols[1],
-                            &c,
-                            tr(lang, "SESI DEBLOAT", "DEBLOAT SESSIONS"),
-                            &format!("{}", dev.total_sessions_executed()),
-                            &format!(
-                                "{}: {}",
-                                tr(lang, "Total log", "Total logs"),
-                                dev.sessions.len()
+                        let d_accent = if active_debloated.is_empty() {
+                            c.green
+                        } else {
+                            c.amber
+                        };
+                        let d_bg = if active_debloated.is_empty() {
+                            c.green_bg
+                        } else {
+                            c.amber_bg
+                        };
+                        let s1 = DeckCardSpec {
+                            icon: ToolIconKind::ShieldCheck,
+                            title: tr(lang, "Paket Terdebloat", "Debloated Apps"),
+                            subtitle: tr(
+                                lang,
+                                "Saat ini dihapus / nonaktif",
+                                "Currently removed / disabled",
                             ),
-                            c.accent,
-                        );
-                        kpi_card(
-                            &mut cols[2],
-                            &c,
-                            tr(lang, "SNAPSHOT AWAL", "INITIAL SNAPSHOT"),
-                            &format!("{} {}", dev.initial_package_count, tr(lang, "paket", "pkgs")),
-                            &format!(
+                            accent: d_accent,
+                            icon_bg: d_bg,
+                            pill_text: format!("{} PAKET", active_debloated.len()),
+                            pill_fg: d_accent,
+                            pill_bg: d_bg,
+                            metric_left: format!(
+                                "{} {}",
+                                restorable.len(),
+                                tr(lang, "1-Click Restore", "restorable")
+                            ),
+                            metric_right: if debloated_bytes > 0 {
+                                format!("~{}", format_bytes(debloated_bytes))
+                            } else {
+                                "APK Backup".into()
+                            },
+                            progress: Some(if !active_debloated.is_empty() {
+                                restorable.len() as f32 / active_debloated.len() as f32
+                            } else {
+                                1.0
+                            }),
+                            selected: false,
+                            clickable: false,
+                        };
+                        deck_card(&mut cols[0], &c, "hist_deck_debloated", &s1);
+
+                        let s2 = DeckCardSpec {
+                            icon: ToolIconKind::HistoryClock,
+                            title: tr(lang, "Sesi Eksekusi", "Debloat Sessions"),
+                            subtitle: &format!(
                                 "{}: {}",
                                 tr(lang, "Scan pertama", "First scan"),
                                 dev.first_seen.split(' ').next().unwrap_or("")
                             ),
-                            c.green,
-                        );
+                            accent: c.accent,
+                            icon_bg: c.blue_bg,
+                            pill_text: format!("{} SESI", dev.total_sessions_executed()),
+                            pill_fg: c.accent,
+                            pill_bg: c.blue_bg,
+                            metric_left: format!(
+                                "{}: {}",
+                                tr(lang, "Total log", "Total logs"),
+                                dev.sessions.len()
+                            ),
+                            metric_right: "history.json".into(),
+                            progress: None,
+                            selected: false,
+                            clickable: false,
+                        };
+                        deck_card(&mut cols[1], &c, "hist_deck_sessions", &s2);
+
+                        let (diff_accent, diff_bg, diff_pill, diff_right) = if is_online {
+                            if newly_installed_names.is_empty() {
+                                (
+                                    c.green,
+                                    c.green_bg,
+                                    tr(lang, "0 BARU ✓", "0 NEW ✓").into(),
+                                    format!("-{removed_count} {}", tr(lang, "hapus", "removed")),
+                                )
+                            } else {
+                                (
+                                    c.amber,
+                                    c.amber_bg,
+                                    format!("+{} {}", newly_installed_names.len(), tr(lang, "BARU", "NEW")),
+                                    format!("-{removed_count} {}", tr(lang, "hapus", "removed")),
+                                )
+                            }
+                        } else {
+                            (
+                                c.blue,
+                                c.blue_bg,
+                                format!("{} AWAL", dev.initial_package_count),
+                                tr(lang, "Offline", "Offline").into(),
+                            )
+                        };
+                        let s3 = DeckCardSpec {
+                            icon: ToolIconKind::HardDrive,
+                            title: "Snapshot Diff",
+                            subtitle: tr(
+                                lang,
+                                "Bandingkan sebelum vs sekarang",
+                                "Compare initial vs current",
+                            ),
+                            accent: diff_accent,
+                            icon_bg: diff_bg,
+                            pill_text: diff_pill,
+                            pill_fg: diff_accent,
+                            pill_bg: diff_bg,
+                            metric_left: format!(
+                                "{} {}",
+                                dev.initial_package_count,
+                                tr(lang, "paket awal", "initial pkgs")
+                            ),
+                            metric_right: diff_right,
+                            progress: None,
+                            selected: is_online && !newly_installed_names.is_empty(),
+                            clickable: false,
+                        };
+                        deck_card(&mut cols[2], &c, "hist_deck_diff", &s3);
                     });
 
                     ui.add_space(10.0);
@@ -367,26 +575,33 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             .iter()
                             .map(|s| s.as_str())
                             .collect();
-                        let current_set: HashSet<&str> = app
-                            .packages
-                            .iter()
-                            .filter(|p| p.is_installed_u0)
-                            .map(|p| p.package_name.as_str())
-                            .collect();
-
                         let newly_installed: Vec<_> = app
                             .packages
                             .iter()
-                            .filter(|p| p.is_installed_u0 && !initial_set.contains(p.package_name.as_str()))
-                            .collect();
-                        let removed_since_initial: Vec<&String> = dev
-                            .initial_packages_snapshot
-                            .iter()
-                            .filter(|pkg| !current_set.contains(pkg.as_str()))
+                            .filter(|p| {
+                                p.is_installed_u0 && !initial_set.contains(p.package_name.as_str())
+                            })
                             .collect();
 
                         card_frame(&c).show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                tool_icon(
+                                    ui,
+                                    ToolIconKind::HardDrive,
+                                    34.0,
+                                    if newly_installed.is_empty() {
+                                        c.green
+                                    } else {
+                                        c.amber
+                                    },
+                                    if newly_installed.is_empty() {
+                                        c.green_bg
+                                    } else {
+                                        c.amber_bg
+                                    },
+                                    !newly_installed.is_empty(),
+                                );
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(tr(
                                         lang,
@@ -399,37 +614,52 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 badge(
                                     ui,
                                     &format!("+{} {}", newly_installed.len(), tr(lang, "Baru", "New")),
-                                    if newly_installed.is_empty() { c.green } else { c.amber },
-                                    if newly_installed.is_empty() { c.green_bg } else { c.amber_bg },
+                                    if newly_installed.is_empty() {
+                                        c.green
+                                    } else {
+                                        c.amber
+                                    },
+                                    if newly_installed.is_empty() {
+                                        c.green_bg
+                                    } else {
+                                        c.amber_bg
+                                    },
                                 );
                                 badge(
                                     ui,
-                                    &format!("-{} {}", removed_since_initial.len(), tr(lang, "Terhapus", "Removed")),
+                                    &format!("-{removed_count} {}", tr(lang, "Terhapus", "Removed")),
                                     c.accent,
                                     c.blue_bg,
                                 );
 
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let selectable_new: Vec<String> = newly_installed
-                                        .iter()
-                                        .filter(|p| !p.effective_safety().is_blocked())
-                                        .map(|p| p.package_name.clone())
-                                        .collect();
-                                    if !selectable_new.is_empty()
-                                        && ui
-                                            .button(format!(
-                                                "{} ({})",
-                                                tr(lang, "Pilih Semua Baru di Packages", "Select New in Packages"),
-                                                selectable_new.len()
-                                            ))
-                                            .clicked()
-                                    {
-                                        select_in_packages = selectable_new;
-                                    }
-                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let selectable_new: Vec<String> = newly_installed
+                                            .iter()
+                                            .filter(|p| !p.effective_safety().is_blocked())
+                                            .map(|p| p.package_name.clone())
+                                            .collect();
+                                        if !selectable_new.is_empty()
+                                            && ui
+                                                .button(format!(
+                                                    "{} ({})",
+                                                    tr(
+                                                        lang,
+                                                        "Pilih Semua Baru di Packages",
+                                                        "Select New in Packages"
+                                                    ),
+                                                    selectable_new.len()
+                                                ))
+                                                .clicked()
+                                        {
+                                            select_in_packages = selectable_new;
+                                        }
+                                    },
+                                );
                             });
-                            ui.add_space(4.0);
-                            if newly_installed.is_empty() && removed_since_initial.is_empty() {
+                            ui.add_space(6.0);
+                            if newly_installed.is_empty() && removed_count == 0 {
                                 ui.label(
                                     RichText::new(tr(
                                         lang,
@@ -454,7 +684,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                     subtle_card_frame(&c).show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             badge(ui, "+NEW", c.amber, c.amber_bg);
-                                            ui.label(RichText::new(p.display_label()).strong().size(12.0));
+                                            ui.label(
+                                                RichText::new(p.display_label()).strong().size(12.0),
+                                            );
                                             ui.label(
                                                 RichText::new(&p.package_name)
                                                     .monospace()
@@ -509,16 +741,28 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         ui.add_space(10.0);
                     }
 
+                    // Debloated Packages Card
                     card_frame(&c).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} ({})",
-                                tr(lang, "Daftar Paket yang Didebloat", "Debloated Packages"),
-                                active_debloated.len()
-                            ))
-                            .size(14.5)
-                            .strong(),
-                        );
+                        ui.horizontal(|ui| {
+                            tool_icon(
+                                ui,
+                                ToolIconKind::ShieldCheck,
+                                34.0,
+                                c.amber,
+                                c.amber_bg,
+                                !active_debloated.is_empty(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({})",
+                                    tr(lang, "Daftar Paket yang Didebloat", "Debloated Packages"),
+                                    active_debloated.len()
+                                ))
+                                .size(14.5)
+                                .strong(),
+                            );
+                        });
                         ui.add_space(8.0);
 
                         if active_debloated.is_empty() {
@@ -548,7 +792,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                                 );
                                                 badge(
                                                     ui,
-                                                    if rec.is_system { "System" } else { "3rd-Party" },
+                                                    if rec.is_system {
+                                                        "System"
+                                                    } else {
+                                                        "3rd-Party"
+                                                    },
                                                     c.muted,
                                                     c.bg_card,
                                                 );
@@ -622,16 +870,28 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                     ui.add_space(10.0);
 
+                    // Execution Session Timeline Card
                     card_frame(&c).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} ({})",
-                                tr(lang, "Timeline Sesi Eksekusi", "Execution Session Timeline"),
-                                dev.sessions.len()
-                            ))
-                            .size(14.5)
-                            .strong(),
-                        );
+                        ui.horizontal(|ui| {
+                            tool_icon(
+                                ui,
+                                ToolIconKind::HistoryClock,
+                                34.0,
+                                c.accent,
+                                c.blue_bg,
+                                false,
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({})",
+                                    tr(lang, "Timeline Sesi Eksekusi", "Execution Session Timeline"),
+                                    dev.sessions.len()
+                                ))
+                                .size(14.5)
+                                .strong(),
+                            );
+                        });
                         ui.add_space(8.0);
                         if dev.sessions.is_empty() {
                             ui.label(

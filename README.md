@@ -49,7 +49,12 @@
    - Every phone scanned or debloated is saved to persistent history (`history.json`), browsable even offline, with **Full Backup Export/Import (`.zip`)** for moving to a new computer.
    - Automatically pulls `.apk` backups (including split APKs) for 3rd-party apps before uninstalling, enabling **1-click restore for both system and 3rd-party apps**, plus Markdown report export.
 
-6. **Global UX, Community Presets, In-App Info & Update Checker**
+6. **Device Tools Suite (Cache, Memory & Largest Media Cleaner)** *(New in v1.3.0!)*
+   - **Cache Cleaner:** 1-click safe internal app cache purge (`pm trim-caches`) + external cache & `.thumbnails` cleaner with before/after storage reclaimed.
+   - **Memory Cleaner (RAM):** Live RAM meter, 1-click `am kill-all` background optimizer, and top RAM-consuming app list for selective `am force-stop` with system process locks.
+   - **Largest Media Cleaner (Photos / Images / Videos):** Lists your largest photos & videos with exact **Last Accessed** date & relative age, quick **Preview on PC**, **Auto-Backup to PC before delete**, and MediaStore rescan.
+
+7. **Global UX, Community Presets, In-App Info & Update Checker**
    - Live **ID / EN** language switcher and **Dark / Light** theme switcher.
    - Ready-to-import community presets in [`community-presets/`](community-presets/) (`xiaomi-hyperos-antigame-id.json`, `xiaomi-hyperos-safe-clean.json`, `infinix-tecno-transsion-clean.json`, `samsung-oneui-safe-clean.json`).
    - Built-in **About & Credits**, searchable **Supported Devices** matrix, **In-App Changelog**, **Check for Updates**, and shareable completion summary card.
@@ -113,7 +118,7 @@ open dist/ColkeApp.app
 ---
 
 ## Safety, Privacy & Emergency Recovery
-- **100% Local & Private:** ColkeApp never tracks you or sends device data to any server. Network calls happen *only* when you explicitly click **Download ADB**, **Sync UAD-ng**, or **Check Updates**.
+- **100% Local & Private:** ColkeApp never tracks you or sends device data to any server. Optional automatic update checks query only GitHub's public Releases API (and can be toggled off anytime in Settings / About); other network calls happen *only* when you explicitly click **Download ADB** or **Sync UAD-ng**.
 - **Non-Root & Reversible:** Uses standard ADB `--user 0` commands without modifying read-only system partitions.
 - **Manual Restore Command (if ever needed):**
   ```bash

@@ -8,8 +8,12 @@ pub struct AppSettings {
     pub language: Language,
     pub dark_mode: bool,
     pub auto_backup_apk: bool,
+    pub auto_backup_media: bool,
     pub include_usage_stats: bool,
     pub auto_watch_usb: bool,
+    pub auto_check_updates: bool,
+    pub dismissed_update_tag: Option<String>,
+    pub last_update_check_epoch: i64,
     pub custom_adb_path: Option<String>,
 }
 
@@ -19,8 +23,12 @@ impl Default for AppSettings {
             language: Language::Id,
             dark_mode: true,
             auto_backup_apk: true,
+            auto_backup_media: true,
             include_usage_stats: true,
             auto_watch_usb: true,
+            auto_check_updates: true,
+            dismissed_update_tag: None,
+            last_update_check_epoch: 0,
             custom_adb_path: None,
         }
     }
@@ -539,7 +547,13 @@ impl Default for HistoryStore {
 pub struct UpdateCheckInfo {
     pub current_version: String,
     pub latest_tag: String,
+    pub release_name: String,
+    pub release_notes: String,
+    pub published_at: String,
     pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_download_url: Option<String>,
+    pub asset_size_bytes: u64,
     pub is_newer: bool,
 }
 
@@ -548,6 +562,166 @@ pub struct BackupImportSummary {
     pub devices_merged: usize,
     pub presets_added: usize,
     pub apk_files_restored: usize,
+}
+
+// ==================== DEVICE TOOLS (CACHE / MEMORY / MEDIA) ====================
+
+#[derive(Debug, Clone)]
+pub struct CacheEntry {
+    pub path: String,
+    pub label: String,
+    pub category: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CacheScanReport {
+    pub storage: Option<StorageInfo>,
+    pub external_caches: Vec<CacheEntry>,
+    pub total_external_bytes: u64,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RamInfo {
+    pub total_kb: u64,
+    pub available_kb: u64,
+    pub free_kb: u64,
+    pub cached_kb: u64,
+    pub swap_total_kb: u64,
+    pub swap_free_kb: u64,
+}
+
+impl RamInfo {
+    pub fn used_kb(&self) -> u64 {
+        self.total_kb.saturating_sub(self.available_kb)
+    }
+
+    pub fn used_percent(&self) -> u8 {
+        if self.total_kb == 0 {
+            return 0;
+        }
+        ((self.used_kb() as f64 / self.total_kb as f64) * 100.0).round() as u8
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RunningProcessInfo {
+    pub package_name: String,
+    pub label: String,
+    pub rss_kb: u64,
+    pub process_count: usize,
+    pub is_system_protected: bool,
+    pub is_third_party: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoryScanReport {
+    pub ram: RamInfo,
+    pub processes: Vec<RunningProcessInfo>,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+impl MediaKind {
+    pub fn short_badge(self, lang: Language) -> &'static str {
+        match self {
+            Self::Image => tr(lang, "FOTO", "IMAGE"),
+            Self::Video => "VIDEO",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaFileEntry {
+    pub path: String,
+    pub file_name: String,
+    pub folder_display: String,
+    pub extension: String,
+    pub kind: MediaKind,
+    pub size_bytes: u64,
+    /// Last access timestamp in UNIX seconds (`stat %X`), falls back to `mtime` if zero.
+    pub last_access_epoch: i64,
+    /// Last modified timestamp in UNIX seconds (`stat %Y`).
+    pub modified_epoch: i64,
+}
+
+impl MediaFileEntry {
+    pub fn effective_access_epoch(&self) -> i64 {
+        if self.last_access_epoch > 0 {
+            self.last_access_epoch
+        } else {
+            self.modified_epoch
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaCleanResult {
+    pub backed_up_count: usize,
+    pub deleted_count: usize,
+    pub failed_count: usize,
+    pub bytes_reclaimed: u64,
+    pub backup_root_dir: Option<String>,
+    pub dry_run: bool,
+}
+
+pub fn format_epoch_date(epoch_secs: i64) -> String {
+    use chrono::{Local, TimeZone};
+    if epoch_secs <= 0 {
+        return "—".to_string();
+    }
+    match Local.timestamp_opt(epoch_secs, 0).single() {
+        Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
+        None => "—".to_string(),
+    }
+}
+
+pub fn format_relative_age(epoch_secs: i64, now_secs: i64, lang: Language) -> String {
+    if epoch_secs <= 0 {
+        return tr(lang, "Tidak diketahui", "Unknown").to_string();
+    }
+    let diff = now_secs.saturating_sub(epoch_secs);
+    if diff < 3600 {
+        let mins = (diff / 60).max(1);
+        match lang {
+            Language::Id => format!("{mins} mnt lalu"),
+            Language::En => format!("{mins}m ago"),
+        }
+    } else if diff < 86_400 {
+        let hrs = diff / 3600;
+        match lang {
+            Language::Id => format!("{hrs} jam lalu"),
+            Language::En => format!("{hrs}h ago"),
+        }
+    } else {
+        let days = diff / 86_400;
+        if days == 1 {
+            tr(lang, "Kemarin", "Yesterday").to_string()
+        } else if days < 60 {
+            match lang {
+                Language::Id => format!("{days} hari lalu"),
+                Language::En => format!("{days}d ago"),
+            }
+        } else if days < 365 {
+            let months = days / 30;
+            match lang {
+                Language::Id => format!("{months} bln lalu ({days} hr)"),
+                Language::En => format!("{months}mo ago ({days}d)"),
+            }
+        } else {
+            let years = days / 365;
+            match lang {
+                Language::Id => format!(">{years} thn lalu ({days} hr)"),
+                Language::En => format!(">{years}y ago ({days}d)"),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

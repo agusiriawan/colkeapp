@@ -244,7 +244,21 @@ fn uad_entry_to_meta(pkg: &str, entry: &serde_json::Value) -> Option<KnownPackag
     })
 }
 
-/// Checks GitHub Releases API for a newer version of ColkeApp.
+/// Returns the expected release asset suffix for the current OS & CPU architecture.
+pub fn expected_release_asset_suffix() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64.dmg"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "macos-x64.dmg"
+    } else if cfg!(target_os = "windows") {
+        "windows-x64.zip"
+    } else {
+        "linux-x64.tar.gz"
+    }
+}
+
+/// Checks GitHub Releases API for a newer version of ColkeApp, including release notes
+/// and direct download URL matching the current OS & architecture.
 pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
     init_tls();
     let json_text: String = ureq::get(GITHUB_LATEST_RELEASE_API)
@@ -258,12 +272,38 @@ pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
         .read_to_string()
         .map_err(|e| format!("Gagal membaca respons GitHub Releases: {e}"))?;
 
+    parse_github_release_json(&json_text, APP_VERSION, expected_release_asset_suffix())
+}
+
+pub fn parse_github_release_json(
+    json_text: &str,
+    current_ver: &str,
+    asset_suffix: &str,
+) -> Result<UpdateCheckInfo, String> {
     let val: serde_json::Value =
-        serde_json::from_str(&json_text).map_err(|e| format!("JSON release tidak valid: {e}"))?;
+        serde_json::from_str(json_text).map_err(|e| format!("JSON release tidak valid: {e}"))?;
     let latest_tag = val
         .get("tag_name")
         .and_then(|v| v.as_str())
         .unwrap_or("v1.0.0")
+        .to_string();
+    let release_name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&latest_tag)
+        .to_string();
+    let release_notes = val
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let published_at = val
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.split('T').next())
+        .unwrap_or("")
         .to_string();
     let release_url = val
         .get("html_url")
@@ -271,13 +311,72 @@ pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
         .unwrap_or("https://github.com/agusiriawan/colkeapp/releases")
         .to_string();
 
-    let is_newer = is_semver_newer(APP_VERSION, &latest_tag);
+    let mut asset_name = None;
+    let mut asset_download_url = None;
+    let mut asset_size_bytes = 0u64;
+
+    if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.ends_with(asset_suffix) {
+                asset_name = Some(name.to_string());
+                asset_download_url = asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                asset_size_bytes = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                break;
+            }
+        }
+    }
+
+    let is_newer = is_semver_newer(current_ver, &latest_tag);
     Ok(UpdateCheckInfo {
-        current_version: format!("v{APP_VERSION}"),
+        current_version: format!("v{}", current_ver.trim_start_matches('v')),
         latest_tag,
+        release_name,
+        release_notes,
+        published_at,
         release_url,
+        asset_name,
+        asset_download_url,
+        asset_size_bytes,
         is_newer,
     })
+}
+
+/// Downloads a matched ColkeApp release installer (`.dmg` / `.zip` / `.tar.gz`) into the user's
+/// Downloads folder (or ColkeApp `updates/` fallback).
+pub fn download_release_asset(url: &str, filename: &str) -> Result<PathBuf, String> {
+    init_tls();
+    let safe_name: String = filename
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if safe_name.is_empty() {
+        return Err("Nama file installer tidak valid.".into());
+    }
+
+    let dest_dir = dirs::download_dir().unwrap_or_else(|| history_dir().join("updates"));
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("Gagal membuat folder unduhan {}: {e}", dest_dir.display()))?;
+    let dest_path = dest_dir.join(&safe_name);
+
+    let bytes: Vec<u8> = ureq::get(url)
+        .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+        .call()
+        .map_err(|e| format!("Gagal mengunduh update dari GitHub: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(80 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("Gagal membaca installer update: {e}"))?;
+
+    let tmp = dest_path.with_extension("download");
+    fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis file installer: {e}"))?;
+    fs::rename(&tmp, &dest_path).map_err(|e| format!("Gagal menyimpan file installer: {e}"))?;
+
+    Ok(dest_path)
 }
 
 pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
@@ -339,5 +438,31 @@ mod tests {
             map2["com.carrier.promo"].category,
             PackageCategory::PartnerBloat
         );
+    }
+
+    #[test]
+    fn parses_github_release_notes_and_matches_os_asset() {
+        let json = r###"{
+            "tag_name": "v1.4.0",
+            "name": "ColkeApp v1.4.0",
+            "published_at": "2026-12-29T10:00:00Z",
+            "html_url": "https://github.com/agusiriawan/colkeapp/releases/tag/v1.4.0",
+            "body": "## What's New\n- Auto-update routine!",
+            "assets": [
+                {"name": "ColkeApp-v1.4.0-macos-arm64.dmg", "size": 8800000, "browser_download_url": "https://example.com/arm64.dmg"},
+                {"name": "ColkeApp-v1.4.0-windows-x64.zip", "size": 9100000, "browser_download_url": "https://example.com/win.zip"},
+                {"name": "SHA256SUMS.txt", "size": 420, "browser_download_url": "https://example.com/sha.txt"}
+            ]
+        }"###;
+        let info = parse_github_release_json(json, "1.3.0", "macos-arm64.dmg").unwrap();
+        assert!(info.is_newer);
+        assert_eq!(info.latest_tag, "v1.4.0");
+        assert_eq!(info.published_at, "2026-12-29");
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("ColkeApp-v1.4.0-macos-arm64.dmg")
+        );
+        assert_eq!(info.asset_size_bytes, 8_800_000);
+        assert!(info.release_notes.contains("Auto-update routine"));
     }
 }

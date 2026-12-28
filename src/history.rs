@@ -34,6 +34,14 @@ pub fn apk_backups_dir() -> PathBuf {
     history_dir().join("apk_backups")
 }
 
+pub fn media_backups_dir() -> PathBuf {
+    history_dir().join("media_backups")
+}
+
+pub fn media_preview_dir() -> PathBuf {
+    std::env::temp_dir().join("colkeapp_media_preview")
+}
+
 pub fn presets_export_dir() -> PathBuf {
     history_dir().join("presets")
 }

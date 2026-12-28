@@ -1,13 +1,15 @@
-use crate::history::apk_backups_dir;
+use crate::history::{apk_backups_dir, media_backups_dir, media_preview_dir};
 use crate::models::{
-    ActionResultRecord, AdbConnectionState, AdbDeviceSummary, CheckItem, CheckLevel,
-    CompatibilityStatus, DebloatAction, DeviceInfo, KnownPackageMeta, OsFlavor, PackageEntry,
-    StorageInfo, UserProfileInfo,
+    ActionResultRecord, AdbConnectionState, AdbDeviceSummary, CacheEntry, CacheScanReport,
+    CheckItem, CheckLevel, CompatibilityStatus, DebloatAction, DeviceInfo, KnownPackageMeta,
+    MediaCleanResult, MediaFileEntry, MediaKind, MemoryScanReport, OsFlavor, PackageEntry, RamInfo,
+    RunningProcessInfo, StorageInfo, UserProfileInfo,
 };
 use crate::network::managed_adb_path;
 use crate::presets::{
     detect_auto_game_or_bloat, lookup_package_meta, lookup_package_meta_with_uad,
 };
+use chrono::Local;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -980,6 +982,323 @@ impl AdbClient {
         out.backup_apk_dir = rec.backup_apk_dir.clone();
         out
     }
+
+    // ==================== TOOLS: CACHE, MEMORY & MEDIA CLEANERS ====================
+
+    pub fn get_data_free_kb(&self, serial: &str) -> Option<u64> {
+        let out = self.shell(serial, &["df", "-k", "/data"]).ok()?;
+        parse_df_avail_kb(&out)
+    }
+
+    /// Scans internal storage info + external cache directories (`/sdcard/Android/data/*/cache`,
+    /// `.thumbnails`, MIUI debug logs) safely without touching user media or app logins.
+    pub fn scan_external_caches(&self, serial: &str) -> Result<CacheScanReport, String> {
+        let storage = self
+            .shell(serial, &["df", "-h", "/data"])
+            .ok()
+            .and_then(|s| parse_df_data(&s));
+
+        let cmd = "du -sk /sdcard/DCIM/.thumbnails /sdcard/Pictures/.thumbnails /sdcard/Movies/.thumbnails /sdcard/MIUI/debug_log /sdcard/Android/data/*/cache /sdcard/Android/data/*/files/cache 2>/dev/null || true";
+        let out = self.shell_lossy(serial, &[cmd]);
+        let mut entries: Vec<CacheEntry> = parse_du_sk_output(&out)
+            .into_iter()
+            .filter(|(p, bytes)| *bytes >= 16 * 1024 && is_safe_cache_delete_path(p))
+            .map(|(path, size_bytes)| {
+                let (label, category) = classify_cache_path(&path);
+                CacheEntry {
+                    path,
+                    label,
+                    category,
+                    size_bytes,
+                }
+            })
+            .collect();
+        entries.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+        let total_external_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
+
+        Ok(CacheScanReport {
+            storage,
+            external_caches: entries,
+            total_external_bytes,
+            scanned_at: Local::now().format("%H:%M:%S").to_string(),
+        })
+    }
+
+    /// Runs official Android `pm trim-caches 999G` to safely purge internal app caches across the phone.
+    /// Returns `(estimated_bytes_freed, raw_output)`.
+    pub fn trim_system_caches(&self, serial: &str, dry_run: bool) -> Result<(u64, String), String> {
+        if dry_run {
+            return Ok((
+                0,
+                "[DRY RUN] adb shell pm trim-caches 999G (aman, tanpa menghapus login/data)".into(),
+            ));
+        }
+        let before_kb = self.get_data_free_kb(serial).unwrap_or(0);
+        let out = self
+            .shell(serial, &["pm", "trim-caches", "999G"])
+            .or_else(|_| self.shell(serial, &["pm", "trim-caches", "128G"]))?;
+        let after_kb = self.get_data_free_kb(serial).unwrap_or(before_kb);
+        let freed_bytes = after_kb.saturating_sub(before_kb).saturating_mul(1024);
+        let msg = if out.trim().is_empty() {
+            "pm trim-caches selesai".to_string()
+        } else {
+            out.trim().to_string()
+        };
+        Ok((freed_bytes, msg))
+    }
+
+    /// Safely deletes selected external cache folders (strictly verified by `is_safe_cache_delete_path`).
+    pub fn clean_external_cache_paths(
+        &self,
+        serial: &str,
+        targets: &[(String, u64)],
+        dry_run: bool,
+    ) -> Result<(usize, u64), String> {
+        let mut cleaned = 0usize;
+        let mut bytes_total = 0u64;
+        for (path, sz) in targets {
+            if !is_safe_cache_delete_path(path) {
+                continue;
+            }
+            if dry_run {
+                cleaned += 1;
+                bytes_total = bytes_total.saturating_add(*sz);
+                continue;
+            }
+            let quoted = shell_single_quote(path);
+            let cmd = format!("rm -rf -- {quoted}/* {quoted}/.* 2>/dev/null; true");
+            let _ = self.shell_lossy(serial, &[&cmd]);
+            cleaned += 1;
+            bytes_total = bytes_total.saturating_add(*sz);
+        }
+        Ok((cleaned, bytes_total))
+    }
+
+    /// Reads `/proc/meminfo` and top RAM-consuming processes (`ps -A -o PID,RSS,NAME`).
+    pub fn scan_memory(
+        &self,
+        serial: &str,
+        known_packages: &[PackageEntry],
+    ) -> Result<MemoryScanReport, String> {
+        let mem_raw = self.shell(serial, &["cat", "/proc/meminfo"])?;
+        let ram = parse_proc_meminfo(&mem_raw);
+
+        let ps_raw = self.shell_lossy(serial, &["ps -A -o PID,RSS,NAME 2>/dev/null || ps"]);
+        let processes = parse_ps_memory_processes(&ps_raw, known_packages);
+
+        Ok(MemoryScanReport {
+            ram,
+            processes,
+            scanned_at: Local::now().format("%H:%M:%S").to_string(),
+        })
+    }
+
+    /// Runs `am kill-all` to safely release cached background RAM and measures before/after `/proc/meminfo`.
+    pub fn optimize_memory_kill_all(
+        &self,
+        serial: &str,
+        dry_run: bool,
+    ) -> Result<(RamInfo, RamInfo, String), String> {
+        let before = self
+            .shell(serial, &["cat", "/proc/meminfo"])
+            .map(|s| parse_proc_meminfo(&s))
+            .unwrap_or_default();
+        if dry_run {
+            return Ok((
+                before.clone(),
+                before,
+                "[DRY RUN] adb shell am kill-all".into(),
+            ));
+        }
+        let out = self.shell(serial, &["am", "kill-all"])?;
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        let after = self
+            .shell(serial, &["cat", "/proc/meminfo"])
+            .map(|s| parse_proc_meminfo(&s))
+            .unwrap_or_else(|_| before.clone());
+        let msg = if out.trim().is_empty() {
+            "Background processes dibersihkan (am kill-all)".to_string()
+        } else {
+            out.trim().to_string()
+        };
+        Ok((before, after, msg))
+    }
+
+    /// Force-stops selected non-critical apps (`am force-stop <pkg>`) and measures RAM reclaimed.
+    pub fn force_stop_packages(
+        &self,
+        serial: &str,
+        packages: &[String],
+        dry_run: bool,
+    ) -> Result<(usize, RamInfo, RamInfo), String> {
+        let before = self
+            .shell(serial, &["cat", "/proc/meminfo"])
+            .map(|s| parse_proc_meminfo(&s))
+            .unwrap_or_default();
+        let mut stopped = 0usize;
+        for pkg in packages {
+            if is_protected_memory_process(pkg) {
+                continue;
+            }
+            if !dry_run {
+                let _ = self.shell(serial, &["am", "force-stop", pkg]);
+            }
+            stopped += 1;
+        }
+        if !dry_run && stopped > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        let after = if dry_run {
+            before.clone()
+        } else {
+            self.shell(serial, &["cat", "/proc/meminfo"])
+                .map(|s| parse_proc_meminfo(&s))
+                .unwrap_or_else(|_| before.clone())
+        };
+        Ok((stopped, before, after))
+    }
+
+    /// Scans user photos, images, and videos across `/sdcard` media directories with size,
+    /// last access timestamp (`atime`), and last modified timestamp (`mtime`).
+    pub fn scan_large_media(
+        &self,
+        serial: &str,
+        min_size_kb: u64,
+    ) -> Result<Vec<MediaFileEntry>, String> {
+        let size_arg = format!("+{}k", min_size_kb.max(100));
+        let cmd = format!(
+            "for d in /sdcard/DCIM /sdcard/Pictures /sdcard/Movies /sdcard/Download /sdcard/Android/media /sdcard/WhatsApp /sdcard/Telegram /sdcard/Documents /sdcard/ScreenRecorder /sdcard/MIUI/Gallery; do \
+             [ -d \"$d\" ] && find \"$d\" -maxdepth 6 -type f ! -path '*/.thumbnails/*' ! -name '.trashed-*' \
+             \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.gif' \
+             -o -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp' -o -iname '*.webm' -o -iname '*.m4v' \\) \
+             -size {size_arg} -exec stat -c '%s|%X|%Y|%n' {{}} + 2>/dev/null; \
+             done; true"
+        );
+        let out = self.shell_lossy(serial, &[&cmd]);
+        let mut list = parse_media_stat_output(&out);
+        list.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+        Ok(list)
+    }
+
+    /// Pulls a single media file into temp preview directory so the user can inspect it before deleting.
+    pub fn pull_media_for_preview(
+        &self,
+        serial: &str,
+        remote_path: &str,
+    ) -> Result<PathBuf, String> {
+        if !is_safe_media_path(remote_path) {
+            return Err("Path media tidak valid.".into());
+        }
+        let dir = media_preview_dir().join(serial.replace(':', "_"));
+        fs::create_dir_all(&dir).map_err(|e| format!("Gagal membuat folder preview: {e}"))?;
+        let fname = Path::new(remote_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("preview_media");
+        let dest = dir.join(fname);
+        let dest_str = dest.to_string_lossy().to_string();
+        self.run(&["-s", serial, "pull", remote_path, &dest_str])?;
+        Ok(dest)
+    }
+
+    /// Optionally backs up selected media files to PC (`media_backups/<serial>/...`) and/or deletes
+    /// them from the device, then triggers Android MediaStore refresh.
+    pub fn process_media_files(
+        &self,
+        serial: &str,
+        files: &[MediaFileEntry],
+        backup_to_pc: bool,
+        delete_from_phone: bool,
+        dry_run: bool,
+    ) -> Result<MediaCleanResult, String> {
+        let mut backed_up_count = 0usize;
+        let mut deleted_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut bytes_reclaimed = 0u64;
+
+        let backup_root = if backup_to_pc {
+            let root = media_backups_dir()
+                .join(serial.replace(':', "_"))
+                .join(Local::now().format("%Y%m%d_%H%M%S").to_string());
+            if !dry_run {
+                fs::create_dir_all(&root)
+                    .map_err(|e| format!("Gagal membuat folder backup media: {e}"))?;
+            }
+            Some(root)
+        } else {
+            None
+        };
+
+        for item in files {
+            if !is_safe_media_path(&item.path) {
+                failed_count += 1;
+                continue;
+            }
+
+            // 1) Optional backup to PC BEFORE deleting
+            if let Some(ref root) = backup_root {
+                if dry_run {
+                    backed_up_count += 1;
+                } else {
+                    let rel = item
+                        .path
+                        .trim_start_matches("/sdcard/")
+                        .trim_start_matches("/storage/emulated/0/");
+                    let safe_rel = rel.replace("..", "_");
+                    let local_dest = root.join(safe_rel);
+                    if let Some(parent) = local_dest.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let local_str = local_dest.to_string_lossy().to_string();
+                    match self.run(&["-s", serial, "pull", &item.path, &local_str]) {
+                        Ok(_) => backed_up_count += 1,
+                        Err(_) => {
+                            failed_count += 1;
+                            // Safety: abort deleting this file if backup was requested and failed!
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2) Delete from Android storage if requested
+            if delete_from_phone {
+                if dry_run {
+                    deleted_count += 1;
+                    bytes_reclaimed = bytes_reclaimed.saturating_add(item.size_bytes);
+                } else {
+                    let quoted = shell_single_quote(&item.path);
+                    let rm_cmd = format!("rm -f -- {quoted}");
+                    match self.shell(serial, &[&rm_cmd]) {
+                        Ok(_) => {
+                            deleted_count += 1;
+                            bytes_reclaimed = bytes_reclaimed.saturating_add(item.size_bytes);
+                        }
+                        Err(_) => failed_count += 1,
+                    }
+                }
+            } else if backup_to_pc {
+                bytes_reclaimed = bytes_reclaimed.saturating_add(item.size_bytes);
+            }
+        }
+
+        // 3) Refresh Android MediaStore so Gallery immediately removes deleted thumbnails
+        if delete_from_phone && !dry_run && deleted_count > 0 {
+            let _ = self.shell_lossy(
+                serial,
+                &["content call --uri content://media --method scan_volume --arg external_primary 2>/dev/null || true"],
+            );
+        }
+
+        Ok(MediaCleanResult {
+            backed_up_count,
+            deleted_count,
+            failed_count,
+            bytes_reclaimed,
+            backup_root_dir: backup_root.map(|p| p.to_string_lossy().to_string()),
+            dry_run,
+        })
+    }
 }
 
 pub fn collect_apk_files(dir: &Path) -> Vec<String> {
@@ -1070,6 +1389,24 @@ pub fn find_adb_binary() -> Option<String> {
         }
     }
     None
+}
+
+/// Opens a file with the OS default viewer (Preview/QuickTime on macOS, default app on Win/Linux).
+pub fn open_file_default(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(path).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-open").arg(path).spawn();
+    }
 }
 
 /// Opens a file or folder in Finder (macOS), Explorer (Windows), or File Manager (Linux).
@@ -1256,6 +1593,250 @@ fn parse_users(output: &str) -> Vec<UserProfileInfo> {
         }
     }
     users
+}
+
+fn parse_df_avail_kb(output: &str) -> Option<u64> {
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4
+            && let Ok(avail) = cols[3].parse::<u64>()
+        {
+            return Some(avail);
+        }
+    }
+    None
+}
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn is_safe_cache_delete_path(path: &str) -> bool {
+    let p = path.trim();
+    if p.contains("..") || p.contains('\n') || p.contains('\r') {
+        return false;
+    }
+    let valid_prefix = p.starts_with("/sdcard/") || p.starts_with("/storage/emulated/0/");
+    let valid_suffix =
+        p.ends_with("/cache") || p.ends_with("/.thumbnails") || p.ends_with("/MIUI/debug_log");
+    valid_prefix && valid_suffix
+}
+
+pub fn is_safe_media_path(path: &str) -> bool {
+    let p = path.trim();
+    if p.contains("..") || p.contains('\n') || p.contains('\r') {
+        return false;
+    }
+    (p.starts_with("/sdcard/") || p.starts_with("/storage/emulated/0/"))
+        && !p.starts_with("/sdcard/Android/data/")
+        && !p.starts_with("/sdcard/Android/obb/")
+}
+
+fn classify_cache_path(path: &str) -> (String, String) {
+    if path.ends_with("/.thumbnails") {
+        let parent = path
+            .trim_start_matches("/sdcard/")
+            .trim_end_matches("/.thumbnails");
+        return (format!("Thumbnails ({parent})"), "Thumbnail Cache".into());
+    }
+    if path.ends_with("/MIUI/debug_log") {
+        return ("MIUI / HyperOS Debug Logs".into(), "System Log".into());
+    }
+    if let Some(rest) = path.strip_prefix("/sdcard/Android/data/")
+        && let Some(pkg) = rest.split('/').next()
+    {
+        let label = lookup_package_meta(pkg)
+            .map(|m| m.label)
+            .unwrap_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string());
+        return (format!("{label} ({pkg})"), "App External Cache".into());
+    }
+    (path.to_string(), "External Cache".into())
+}
+
+pub fn parse_proc_meminfo(output: &str) -> RamInfo {
+    let mut info = RamInfo::default();
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(kb) = val_str.parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "MemTotal:" => info.total_kb = kb,
+            "MemFree:" => info.free_kb = kb,
+            "MemAvailable:" => info.available_kb = kb,
+            "Cached:" => info.cached_kb = kb,
+            "SwapTotal:" => info.swap_total_kb = kb,
+            "SwapFree:" => info.swap_free_kb = kb,
+            _ => {}
+        }
+    }
+    if info.available_kb == 0 && info.free_kb > 0 {
+        info.available_kb = info.free_kb.saturating_add(info.cached_kb);
+    }
+    info
+}
+
+pub fn is_protected_memory_process(pkg: &str) -> bool {
+    if !pkg.contains('.') {
+        return true; // native/kernel daemons like system_server, surfaceflinger, adbd
+    }
+    if let Some(meta) = lookup_package_meta(pkg)
+        && meta.safety.is_blocked()
+    {
+        return true;
+    }
+    matches!(
+        pkg,
+        "com.android.systemui"
+            | "com.android.phone"
+            | "com.android.settings"
+            | "com.android.launcher3"
+            | "com.google.android.gms"
+            | "com.google.android.gsf"
+            | "com.google.android.inputmethod.latin"
+            | "com.miui.home"
+            | "com.miui.securitycenter"
+            | "com.xiaomi.finddevice"
+            | "com.sec.android.app.launcher"
+            | "com.oppo.launcher"
+            | "com.bbk.launcher2"
+            | "com.transsion.XOSLauncher"
+            | "com.transsion.hilauncher"
+    ) || pkg.starts_with("android.")
+        || pkg.starts_with("com.android.providers.")
+        || pkg.starts_with("com.qualcomm.")
+        || pkg.starts_with("com.mediatek.")
+        || pkg.starts_with("vendor.")
+}
+
+pub fn parse_ps_memory_processes(
+    output: &str,
+    known_packages: &[PackageEntry],
+) -> Vec<RunningProcessInfo> {
+    let pkg_lookup: HashMap<&str, &PackageEntry> = known_packages
+        .iter()
+        .map(|p| (p.package_name.as_str(), p))
+        .collect();
+
+    let mut agg: HashMap<String, (u64, usize)> = HashMap::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        // Skip header (`PID RSS NAME`)
+        let Ok(_pid) = cols[0].parse::<u32>() else {
+            continue;
+        };
+        let Ok(rss_kb) = cols[1].parse::<u64>() else {
+            continue;
+        };
+        if rss_kb < 4096 {
+            continue; // ignore tiny < 4 MB daemons
+        }
+        let raw_name = cols[2].trim();
+        if raw_name.starts_with('[') || raw_name.is_empty() {
+            continue;
+        }
+        let base_pkg = raw_name.split(':').next().unwrap_or(raw_name).to_string();
+        let entry = agg.entry(base_pkg).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(rss_kb);
+        entry.1 += 1;
+    }
+
+    let mut list: Vec<RunningProcessInfo> = agg
+        .into_iter()
+        .map(|(pkg, (rss_kb, process_count))| {
+            let entry_opt = pkg_lookup.get(pkg.as_str()).copied();
+            let is_third_party = entry_opt.map(|e| !e.is_system).unwrap_or(false);
+            let label = entry_opt
+                .map(|e| e.display_label())
+                .or_else(|| lookup_package_meta(&pkg).map(|m| m.label))
+                .unwrap_or_else(|| pkg.rsplit('.').next().unwrap_or(&pkg).to_string());
+            let is_system_protected = is_protected_memory_process(&pkg);
+            RunningProcessInfo {
+                package_name: pkg,
+                label,
+                rss_kb,
+                process_count,
+                is_system_protected,
+                is_third_party,
+            }
+        })
+        .collect();
+
+    list.sort_by_key(|a| std::cmp::Reverse(a.rss_kb));
+    list.truncate(80);
+    list
+}
+
+pub fn parse_media_stat_output(output: &str) -> Vec<MediaFileEntry> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut results = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Format: `size|atime|mtime|path` (splitn(4) preserves any `|` inside filenames!)
+        let mut parts = trimmed.splitn(4, '|');
+        let (Some(sz_s), Some(at_s), Some(mt_s), Some(path_s)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(size_bytes) = sz_s.trim().parse::<u64>() else {
+            continue;
+        };
+        let last_access_epoch = at_s.trim().parse::<i64>().unwrap_or(0);
+        let modified_epoch = mt_s.trim().parse::<i64>().unwrap_or(0);
+        let path = path_s.trim().to_string();
+        if path.is_empty() || !seen.insert(path.clone()) {
+            continue;
+        }
+
+        let p = Path::new(&path);
+        let file_name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&path)
+            .to_string();
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let kind = match ext.as_str() {
+            "mp4" | "mkv" | "mov" | "avi" | "3gp" | "webm" | "m4v" => MediaKind::Video,
+            "jpg" | "jpeg" | "png" | "webp" | "heic" | "heif" | "gif" => MediaKind::Image,
+            _ => continue,
+        };
+        let folder_display = p
+            .parent()
+            .and_then(|d| d.to_str())
+            .unwrap_or("/sdcard")
+            .trim_start_matches("/sdcard/")
+            .trim_start_matches("/storage/emulated/0/")
+            .to_string();
+
+        results.push(MediaFileEntry {
+            path,
+            file_name,
+            folder_display,
+            extension: ext.to_uppercase(),
+            kind,
+            size_bytes,
+            last_access_epoch,
+            modified_epoch,
+        });
+    }
+    results
 }
 
 fn parse_df_data(output: &str) -> Option<StorageInfo> {
@@ -1489,5 +2070,44 @@ mod tests {
         );
         assert_eq!(crate::models::format_bytes(42543297), "40.6 MB");
         assert_eq!(crate::models::format_bytes(0), "—");
+    }
+
+    #[test]
+    fn parses_meminfo_ps_and_protects_critical_processes() {
+        let mem = "MemTotal: 8000000 kB\nMemFree: 200000 kB\nMemAvailable: 3000000 kB\nCached: 2500000 kB\nSwapTotal: 4000000 kB\nSwapFree: 3500000 kB\n";
+        let ram = parse_proc_meminfo(mem);
+        assert_eq!(ram.total_kb, 8_000_000);
+        assert_eq!(ram.used_kb(), 5_000_000);
+        assert_eq!(ram.used_percent(), 63);
+
+        let ps = "  PID   RSS NAME\n 2655 515304 system_server\n 6797 473884 com.instagram.barcelona\n 6799 20000 com.instagram.barcelona:push\n 4044 224624 com.android.systemui\n";
+        let procs = parse_ps_memory_processes(ps, &[]);
+        assert_eq!(procs.len(), 3);
+        assert!(procs[0].is_system_protected); // system_server
+        assert_eq!(procs[1].package_name, "com.instagram.barcelona");
+        assert_eq!(procs[1].rss_kb, 493_884);
+        assert_eq!(procs[1].process_count, 2);
+        assert!(!procs[1].is_system_protected);
+        assert!(procs[2].is_system_protected); // systemui
+    }
+
+    #[test]
+    fn parses_media_stat_and_enforces_cache_path_guard() {
+        let raw = "13037560|1767741325|1767741339|/sdcard/DCIM/Camera/clip 01.mp4\n2643195|1758479414|1758479413|/sdcard/Pictures/photo.JPG\n";
+        let items = parse_media_stat_output(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, MediaKind::Video);
+        assert_eq!(items[0].file_name, "clip 01.mp4");
+        assert_eq!(items[0].folder_display, "DCIM/Camera");
+        assert_eq!(items[0].last_access_epoch, 1767741325);
+        assert_eq!(items[1].kind, MediaKind::Image);
+        assert_eq!(items[1].extension, "JPG");
+
+        assert!(is_safe_cache_delete_path(
+            "/sdcard/Android/data/com.google.android.apps.maps/cache"
+        ));
+        assert!(is_safe_cache_delete_path("/sdcard/DCIM/.thumbnails"));
+        assert!(!is_safe_cache_delete_path("/sdcard/DCIM/Camera"));
+        assert!(!is_safe_cache_delete_path("/sdcard/../system/cache"));
     }
 }

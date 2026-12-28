@@ -2,6 +2,20 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.3.0] - 2026-12-28
+
+### Added
+- **New `Tools` Tab (`src/ui/tools_view.rs`)** right below `History` in the sidebar, providing 3 safe non-root Android maintenance utilities over ADB:
+  - **Cache Cleaner**: 1-click system-wide internal app cache purge (`pm trim-caches 999G`, zero logins/data lost) + external cache & `.thumbnails` folder scanner/cleaner (`/sdcard/Android/data/*/cache`, `.thumbnails`, debug logs) with strict path-safety guard and exact before/after KB space freed measurement.
+  - **Memory Cleaner (RAM)**: Live `/proc/meminfo` RAM telemetry (Total, Used %, Available, Cached, Swap), 1-click background optimizer (`am kill-all`), and aggregated top RAM-consuming app process table (`ps -A -o PID,RSS,NAME`) with selective `am force-stop` and automatic locking of core system processes.
+  - **Largest Media Cleaner (Photos / Images / Videos + Last Accessed)**: Scans `/sdcard` media directories (`DCIM`, `Pictures`, `Movies`, `Download`, `WhatsApp`, `Telegram`, `ScreenRecorder`, `Documents`) with exact file size, **Last Accessed (`atime`) date + relative age** (e.g. `142 hari lalu`), filter by Video/Photo & minimum MB, sort by **Largest** or **Oldest Accessed**, 1-click **Preview on PC** (`adb pull` + native viewer), **Backup to PC first (default ON)** before deleting, **Backup Only** mode, confirmation modal, and Android MediaStore refresh.
+- **Automatic GitHub Update Check Routine & 1-Click Installer Download**:
+  - Automatically checks GitHub Releases silently 3 seconds after launch and periodically every 6 hours (with 30-min offline backoff & toggleable in Settings / About).
+  - Surfaces a top-bar **`Update vX.Y.Z ↑`** notification pill, sidebar **`UPDATE`** badge, dismissible workspace banner (per-session or per-version skip), and a dedicated **Update Available** modal displaying GitHub release notes + automatic OS/architecture-matched installer download (`.dmg` / `.zip` / `.tar.gz` straight to `Downloads`).
+
+### Improved
+- **Unified Studio UI Redesign (`src/ui/mod.rs`)**: Added 12 custom anti-aliased vector `Painter` icons and a unified proportional **Deck Card** system across `Device Check`, `Quick Presets`, `Packages`, `History`, `Tools`, and Sidebar Navigation.
+
 ## [1.2.0] - 2026-12-28
 
 ### Added

@@ -1,7 +1,10 @@
 use crate::app::{ColkeApp, PackageFilter, PackageSort, PendingActionModal};
 use crate::i18n::tr;
 use crate::models::{DebloatAction, PackageCategory, SafetyTier, format_bytes};
-use crate::ui::{badge, card_frame, primary_button, safety_badge};
+use crate::ui::{
+    DeckCardSpec, ToolIconKind, badge, card_frame, deck_card, primary_button, safety_badge,
+    tool_icon,
+};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
 
@@ -11,20 +14,28 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Manajemen Paket & Manual Debloat",
+                        "Package Manager & Manual Debloat",
+                    ))
+                    .size(19.0)
+                    .strong(),
+                );
+                badge(
+                    ui,
+                    tr(lang, "BOOTLOOP GUARD AKTIF", "BOOTLOOP GUARD ON"),
+                    c.green,
+                    c.green_bg,
+                );
+            });
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Manajemen Paket & Manual Debloat",
-                    "Package Manager & Manual Debloat",
-                ))
-                .size(19.0)
-                .strong(),
-            );
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Paket kritis penyebab bootloop otomatis dikunci. Hover pada paket untuk deskripsi lengkap.",
-                    "Bootloop-critical packages are automatically locked. Hover over any row for full details.",
+                    "Paket kritis penyebab bootloop otomatis dikunci. Klik kartu kategori di bawah untuk filter cepat atau sortir berdasarkan ukuran APK.",
+                    "Bootloop-critical packages are locked automatically. Click a deck card below to filter or sort by APK size.",
                 ))
                 .size(12.0)
                 .color(c.muted),
@@ -36,7 +47,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 tr(lang, "Sembunyikan Overlay/APEX", "Hide Overlay/APEX"),
             );
             egui::ComboBox::from_id_salt("pkg_sort_combo")
-                .width(155.0)
+                .width(164.0)
                 .selected_text(format!(
                     "{}: {}",
                     tr(lang, "Urut", "Sort"),
@@ -75,34 +86,218 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     if app.active_device_info.is_none() {
         ui.add_space(10.0);
         card_frame(&c).show(ui, |ui| {
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Sambungkan HP Android dan selesaikan Quick Debloat Wizard di atas untuk melihat daftar paket.",
-                    "Connect an Android phone and finish the Quick Debloat Wizard above to inspect packages.",
-                ))
-                .color(c.text_secondary),
-            );
+            ui.horizontal(|ui| {
+                tool_icon(ui, ToolIconKind::Boxes, 40.0, c.muted, c.bg_card_alt, false);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Perangkat Android Belum Terhubung",
+                            "No Android Device Connected",
+                        ))
+                        .size(14.5)
+                        .strong(),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Sambungkan HP Android dan selesaikan Quick Debloat Wizard di atas untuk melihat daftar paket.",
+                            "Connect an Android phone and finish the Quick Debloat Wizard above to inspect packages.",
+                        ))
+                        .size(12.0)
+                        .color(c.text_secondary),
+                    );
+                });
+            });
         });
         return;
     }
 
+    ui.add_space(10.0);
+
+    // Precompute live telemetry for the 4 Interactive Filter Deck Cards
+    let mut active_n = 0usize;
+    let mut sys_n = 0usize;
+    let mut user_n = 0usize;
+    let mut active_bytes = 0u64;
+    let mut game_n = 0usize;
+    let mut game_bytes = 0u64;
+    let mut safe_n = 0usize;
+    let mut safe_bytes = 0u64;
+    let mut sel_bytes = 0u64;
+
+    for p in &app.packages {
+        if app.hide_overlays_and_apex && p.is_overlay_or_apex() {
+            continue;
+        }
+        if app.selected_packages.contains(&p.package_name) {
+            sel_bytes = sel_bytes.saturating_add(p.apk_size_bytes);
+        }
+        if !p.is_installed_u0 {
+            continue;
+        }
+        active_n += 1;
+        active_bytes = active_bytes.saturating_add(p.apk_size_bytes);
+        if p.is_system {
+            sys_n += 1;
+        } else {
+            user_n += 1;
+        }
+        if p.is_game_detected() {
+            game_n += 1;
+            game_bytes = game_bytes.saturating_add(p.apk_size_bytes);
+        }
+        if matches!(
+            p.effective_safety(),
+            SafetyTier::Safe | SafetyTier::Recommended
+        ) {
+            safe_n += 1;
+            safe_bytes = safe_bytes.saturating_add(p.apk_size_bytes);
+        }
+    }
+    let sel_n = app.selected_packages.len();
+
+    // 4 Proportional Interactive Filter Deck Cards (consistent with Tools & Device Check!)
+    ui.columns(4, |cols| {
+        let s1 = DeckCardSpec {
+            icon: ToolIconKind::Boxes,
+            title: tr(lang, "Semua Paket", "All Packages"),
+            subtitle: &format!("{sys_n} {} • {user_n} User", tr(lang, "Sistem", "System")),
+            accent: c.accent,
+            icon_bg: c.blue_bg,
+            pill_text: format!("{active_n} AKTIF"),
+            pill_fg: c.accent,
+            pill_bg: c.blue_bg,
+            metric_left: if active_bytes > 0 {
+                format_bytes(active_bytes)
+            } else {
+                "User 0".into()
+            },
+            metric_right: tr(lang, "Tampilkan semua", "Show all").into(),
+            progress: None,
+            selected: app.package_filter == PackageFilter::All,
+            clickable: true,
+        };
+        if deck_card(&mut cols[0], &c, "pkg_deck_all", &s1) {
+            app.package_filter = PackageFilter::All;
+        }
+
+        let g_accent = if game_n > 0 { c.amber } else { c.green };
+        let g_bg = if game_n > 0 { c.amber_bg } else { c.green_bg };
+        let s2 = DeckCardSpec {
+            icon: ToolIconKind::Gamepad,
+            title: tr(lang, "Game & Auto", "Games & Auto"),
+            subtitle: tr(
+                lang,
+                "Game bawaan & auto-install",
+                "Preinstalled & auto games",
+            ),
+            accent: g_accent,
+            icon_bg: g_bg,
+            pill_text: format!("{game_n} GAME"),
+            pill_fg: g_accent,
+            pill_bg: g_bg,
+            metric_left: if game_bytes > 0 {
+                format!("~{}", format_bytes(game_bytes))
+            } else {
+                tr(lang, "Bersih", "Clean").into()
+            },
+            metric_right: tr(lang, "Filter game", "Filter games").into(),
+            progress: Some(if active_n > 0 {
+                (game_n as f32 / 12.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }),
+            selected: app.package_filter == PackageFilter::GamesAndAuto,
+            clickable: true,
+        };
+        if deck_card(&mut cols[1], &c, "pkg_deck_games", &s2) {
+            app.package_filter = PackageFilter::GamesAndAuto;
+        }
+
+        let s3 = DeckCardSpec {
+            icon: ToolIconKind::ShieldCheck,
+            title: tr(lang, "Bloat Aman", "Safe Bloat"),
+            subtitle: tr(
+                lang,
+                "Aman & Disarankan (0 risiko)",
+                "Safe & Recommended tiers",
+            ),
+            accent: c.green,
+            icon_bg: c.green_bg,
+            pill_text: format!("{safe_n} AMAN"),
+            pill_fg: c.green,
+            pill_bg: c.green_bg,
+            metric_left: if safe_bytes > 0 {
+                format!("~{}", format_bytes(safe_bytes))
+            } else {
+                format!("{safe_n} paket")
+            },
+            metric_right: tr(lang, "Anti-bootloop", "Bootloop-safe").into(),
+            progress: Some(if active_n > 0 {
+                (safe_n as f32 / active_n as f32 * 4.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }),
+            selected: app.package_filter == PackageFilter::SafeBloat,
+            clickable: true,
+        };
+        if deck_card(&mut cols[2], &c, "pkg_deck_safe", &s3) {
+            app.package_filter = PackageFilter::SafeBloat;
+        }
+
+        let sel_accent = if sel_n > 0 { c.red } else { c.muted };
+        let sel_bg = if sel_n > 0 { c.red_bg } else { c.bg_card_alt };
+        let s4 = DeckCardSpec {
+            icon: ToolIconKind::Bolt,
+            title: tr(lang, "Antrean Terpilih", "Selected Queue"),
+            subtitle: if app.settings.auto_backup_apk {
+                tr(lang, "Auto-Backup .apk aktif", "Auto .apk Backup ON")
+            } else {
+                tr(lang, "Siap debloat / preset", "Ready to debloat / save")
+            },
+            accent: sel_accent,
+            icon_bg: sel_bg,
+            pill_text: format!("{sel_n} DIPILIH"),
+            pill_fg: sel_accent,
+            pill_bg: sel_bg,
+            metric_left: if sel_bytes > 0 {
+                format!("~{}", format_bytes(sel_bytes))
+            } else {
+                tr(lang, "Belum ada pilihan", "None selected").into()
+            },
+            metric_right: tr(lang, "Review antrean", "Review queue").into(),
+            progress: Some(if active_n > 0 && sel_n > 0 {
+                (sel_n as f32 / 20.0).clamp(0.12, 1.0)
+            } else {
+                0.0
+            }),
+            selected: app.package_filter == PackageFilter::Selected,
+            clickable: true,
+        };
+        if deck_card(&mut cols[3], &c, "pkg_deck_sel", &s4) {
+            app.package_filter = PackageFilter::Selected;
+        }
+    });
+
     ui.add_space(8.0);
 
+    // Search + Secondary Filter Chips
     Frame::new()
         .fill(c.bg_card)
         .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.search_query)
-                        .desired_width(240.0)
+                        .desired_width(280.0)
                         .hint_text(tr(
                             lang,
-                            "Cari paket, nama app, GetApps...",
-                            "Search package, app label, GetApps...",
+                            "Cari paket, nama app, GetApps, Palm Store...",
+                            "Search package, app label, GetApps, Palm Store...",
                         )),
                 );
                 if !app.search_query.is_empty() && ui.small_button("✕").clicked() {
@@ -110,38 +305,10 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 }
 
                 ui.separator();
-
-                let game_n = app
-                    .packages
-                    .iter()
-                    .filter(|p| p.is_installed_u0 && p.is_game_detected())
-                    .count();
-                let safe_n = app
-                    .packages
-                    .iter()
-                    .filter(|p| {
-                        p.is_installed_u0
-                            && matches!(
-                                p.effective_safety(),
-                                SafetyTier::Safe | SafetyTier::Recommended
-                            )
-                    })
-                    .count();
-
-                ui.selectable_value(
-                    &mut app.package_filter,
-                    PackageFilter::All,
-                    tr(lang, "Semua", "All"),
-                );
-                ui.selectable_value(
-                    &mut app.package_filter,
-                    PackageFilter::GamesAndAuto,
-                    format!("Game ({game_n})"),
-                );
-                ui.selectable_value(
-                    &mut app.package_filter,
-                    PackageFilter::SafeBloat,
-                    format!("{} ({safe_n})", tr(lang, "Bloat Aman", "Safe Bloat")),
+                ui.label(
+                    RichText::new(tr(lang, "Filter Lanjutan:", "More Filters:"))
+                        .size(11.5)
+                        .color(c.muted),
                 );
                 ui.selectable_value(
                     &mut app.package_filter,
@@ -157,16 +324,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 ui.selectable_value(
                     &mut app.package_filter,
                     PackageFilter::DebloatedOrDisabled,
-                    tr(lang, "Terdebloat", "Removed"),
-                );
-                ui.selectable_value(
-                    &mut app.package_filter,
-                    PackageFilter::Selected,
-                    format!(
-                        "{} ({})",
-                        tr(lang, "Terpilih", "Selected"),
-                        app.selected_packages.len()
-                    ),
+                    tr(lang, "Terdebloat / Disabled", "Removed / Disabled"),
                 );
             });
         });
@@ -271,7 +429,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     Frame::new()
         .fill(c.bg_card_alt)
         .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             TableBuilder::new(ui)
@@ -494,11 +652,6 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             let busy = app.is_busy();
             let selected_vec: Vec<String> = app.selected_packages.iter().cloned().collect();
             let sel_count = selected_vec.len();
-            let sel_bytes: u64 = selected_vec
-                .iter()
-                .filter_map(|name| app.packages.iter().find(|p| &p.package_name == name))
-                .map(|p| p.apk_size_bytes)
-                .sum();
             let has_sel = sel_count > 0 && !busy;
 
             ui.horizontal(|ui| {

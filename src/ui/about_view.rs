@@ -1,5 +1,6 @@
 use crate::app::{AboutSubTab, ColkeApp};
 use crate::i18n::{Language, tr};
+use crate::models::format_epoch_date;
 use crate::network::APP_VERSION;
 use crate::ui::{
     ThemeColors, badge, brand_emblem, card_frame, kpi_card, primary_button, status_dot,
@@ -140,6 +141,50 @@ struct ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
+    ChangelogRelease {
+        version: "v1.3.0",
+        date: "2026-12-28",
+        headline_id: "Menu Tools Baru: Cache Cleaner, Memory Cleaner (RAM) & Media Terbesar Cleaner",
+        headline_en: "New Tools Tab: Cache Cleaner, Memory Cleaner (RAM) & Largest Media Cleaner",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Menu baru 'Tools' di bawah History berisi 3 utilitas pembersihan non-root langsung via ADB.",
+                text_en: "New 'Tools' navigation tab right below History with 3 safe non-root Android maintenance utilities.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Cache Cleaner: 1-klik `pm trim-caches` untuk seluruh cache internal aplikasi + pemindai & pembersih folder cache eksternal & `.thumbnails` dengan pengukur ruang bebas sebelum/sesudah.",
+                text_en: "Cache Cleaner: 1-click `pm trim-caches` across all internal app caches + external cache & `.thumbnails` scanner/cleaner with before/after space reclaimed.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Memory Cleaner (RAM): pantau RAM live (`/proc/meminfo`), 1-klik `am kill-all` background optimizer, serta daftar aplikasi terberat untuk force-stop selektif dengan proteksi proses inti sistem.",
+                text_en: "Memory Cleaner (RAM): live RAM telemetry (`/proc/meminfo`), 1-click `am kill-all` optimizer, and top RAM-consuming apps list for selective force-stop with core system process locks.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Media Cleaner (Foto / Gambar / Video Terbesar): pindai media di DCIM/Pictures/Movies/WhatsApp/Telegram/Download lengkap dengan ukuran, tanggal & usia terakhir diakses, tombol Lihat (Preview) di PC, serta auto-backup ke PC sebelum hapus.",
+                text_en: "Largest Media Cleaner (Photos / Images / Videos): scans DCIM/Pictures/Movies/WhatsApp/Telegram/Download with exact size, last accessed date & relative age, quick Preview on PC, and auto-backup to PC before deleting.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Rutin cek update otomatis ke GitHub Releases saat aplikasi dibuka & berkala tiap 6 jam, lengkap dengan banner notifikasi, catatan rilis, dan 1-klik unduh installer sesuai OS.",
+                text_en: "Automatic background GitHub Releases update checker on launch & every 6 hours, with dismissible notification banner, release notes modal, and 1-click OS-matched installer download.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Redesign seragam dengan Deck Card interaktif & 12 ikon vektor kustom di Device Check, Quick Presets, Packages, History, Tools, dan Sidebar.",
+                text_en: "Unified studio redesign with interactive Deck Cards & 12 custom vector icons across Device Check, Quick Presets, Packages, History, Tools, and Sidebar.",
+            },
+        ],
+    },
     ChangelogRelease {
         version: "v1.2.0",
         date: "2026-12-28",
@@ -376,7 +421,7 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                         if primary_button(
                             ui,
                             c,
-                            tr(lang, "Cek Update", "Check Updates"),
+                            tr(lang, "Cek Update Sekarang", "Check Updates Now"),
                             !busy,
                             c.accent_btn,
                         )
@@ -387,7 +432,36 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                     });
                 });
 
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut app.settings.auto_check_updates,
+                            tr(
+                                lang,
+                                "Cek update GitHub otomatis (saat start & tiap 6 jam)",
+                                "Auto-check GitHub updates (on startup & every 6 hours)",
+                            ),
+                        )
+                        .changed()
+                    {
+                        app.persist_settings();
+                    }
+                    if app.settings.last_update_check_epoch > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "• {}: {}",
+                                tr(lang, "Terakhir dicek", "Last checked"),
+                                format_epoch_date(app.settings.last_update_check_epoch)
+                            ))
+                            .size(11.0)
+                            .color(c.muted),
+                        );
+                    }
+                });
+
                 // Live Update Check Result Banner
+                let mut open_upd_modal = false;
                 if let Some(res) = &app.update_check_status {
                     ui.add_space(10.0);
                     subtle_card_frame(c).show(ui, |ui| match res {
@@ -404,11 +478,21 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                     ))
                                     .strong(),
                                 );
+                                if ui
+                                    .button(tr(
+                                        lang,
+                                        "Lihat & Download Installer",
+                                        "View & Download Installer",
+                                    ))
+                                    .clicked()
+                                {
+                                    open_upd_modal = true;
+                                }
                                 ui.hyperlink_to(
                                     RichText::new(tr(
                                         lang,
-                                        "Unduh di GitHub Releases →",
-                                        "Download on GitHub Releases →",
+                                        "Buka GitHub Releases →",
+                                        "Open GitHub Releases →",
                                     ))
                                     .color(c.accent)
                                     .strong(),
@@ -443,6 +527,9 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             });
                         }
                     });
+                }
+                if open_upd_modal {
+                    app.show_update_modal = true;
                 }
             });
 

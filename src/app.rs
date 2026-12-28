@@ -1,27 +1,28 @@
-use crate::adb::{AdbClient, reveal_in_file_manager};
+use crate::adb::{AdbClient, open_file_default, reveal_in_file_manager};
 use crate::history::{
     export_full_backup_zip, import_full_backup_zip, load_history, load_settings, record_session,
     save_custom_preset, save_history, save_settings, upsert_device_snapshot,
 };
 use crate::i18n::{Language, tr};
 use crate::models::{
-    ActionResultRecord, AdbDeviceSummary, AppSettings, CompletionSummary, DebloatAction,
-    DeviceInfo, HistoryStore, KnownPackageMeta, PackageEntry, Preset, UpdateCheckInfo,
-    format_bytes,
+    ActionResultRecord, AdbDeviceSummary, AppSettings, CacheScanReport, CompletionSummary,
+    DebloatAction, DeviceInfo, HistoryStore, KnownPackageMeta, MediaCleanResult, MediaFileEntry,
+    MemoryScanReport, PackageEntry, Preset, RamInfo, UpdateCheckInfo, format_bytes,
 };
 use crate::network::{
     APP_VERSION, check_latest_github_release, download_official_platform_tools,
-    load_cached_uad_database, sync_uad_database,
+    download_release_asset, load_cached_uad_database, sync_uad_database,
 };
 use crate::presets::{builtin_presets, import_preset_from_file, resolve_preset_matches};
 use crate::ui::{
-    ThemeColors, about_view, apply_pro_theme, badge, brand_emblem, compat_colors, device_view,
-    history_view, kpi_card, packages_view, presets_view, primary_button, status_dot, wizard_bar,
+    ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, compat_colors,
+    device_view, history_view, kpi_card, packages_view, paint_mini_icon, presets_view,
+    primary_button, status_dot, tool_icon, tools_view, wizard_bar,
 };
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, ProgressBar, RichText, ScrollArea, Stroke};
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,7 +33,47 @@ pub enum ActiveTab {
     Presets,
     Packages,
     History,
+    Tools,
     About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolsSubTab {
+    Cache,
+    Memory,
+    Media,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKindFilter {
+    All,
+    VideoOnly,
+    ImageOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSort {
+    Largest,
+    OldestAccess,
+    NewestAccess,
+    NameAsc,
+}
+
+impl MediaSort {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Largest => tr(lang, "Terbesar (Ukuran)", "Largest Size"),
+            Self::OldestAccess => tr(lang, "Terlama Diakses", "Oldest Accessed"),
+            Self::NewestAccess => tr(lang, "Terbaru Diakses", "Recently Accessed"),
+            Self::NameAsc => tr(lang, "Nama A-Z", "Name A-Z"),
+        }
+    }
+}
+
+pub struct PendingMediaModal {
+    pub files: Vec<MediaFileEntry>,
+    pub backup_to_pc: bool,
+    pub delete_from_phone: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +164,11 @@ enum WorkerEvent {
     HotplugCheckResult(Vec<AdbDeviceSummary>),
     AdbDownloadDone(Result<String, String>),
     UadSyncDone(Result<(HashMap<String, KnownPackageMeta>, usize), String>),
-    UpdateCheckDone(Result<UpdateCheckInfo, String>),
+    UpdateCheckDone {
+        silent: bool,
+        res: Result<UpdateCheckInfo, String>,
+    },
+    UpdateDownloadDone(Result<PathBuf, String>),
     WirelessResult(Result<String, String>),
     ActionFinished {
         serial: String,
@@ -132,6 +177,22 @@ enum WorkerEvent {
         duration_ms: u128,
         results: Vec<ActionResultRecord>,
     },
+    CacheScanDone(Result<CacheScanReport, String>),
+    CacheCleanDone {
+        freed_bytes: u64,
+        dry_run: bool,
+        message: String,
+    },
+    MemoryScanDone(Result<MemoryScanReport, String>),
+    MemoryCleanDone {
+        before: RamInfo,
+        after: RamInfo,
+        dry_run: bool,
+        message: String,
+    },
+    MediaScanDone(Result<Vec<MediaFileEntry>, String>),
+    MediaPreviewReady(Result<PathBuf, String>),
+    MediaProcessDone(Result<MediaCleanResult, String>),
     LogLine(String),
 }
 
@@ -180,10 +241,34 @@ pub struct ColkeApp {
     pub show_import_backup_bar: bool,
     pub import_backup_path: String,
 
-    // About & Info tab state
+    // Tools tab state (Cache / Memory / Large Media Cleaner)
+    pub tools_subtab: ToolsSubTab,
+    pub cache_report: Option<CacheScanReport>,
+    pub cache_auto_scanned: bool,
+    pub selected_cache_paths: BTreeSet<String>,
+    pub last_cache_freed_bytes: Option<u64>,
+    pub last_cache_message: Option<String>,
+    pub memory_report: Option<MemoryScanReport>,
+    pub memory_auto_scanned: bool,
+    pub selected_memory_pkgs: BTreeSet<String>,
+    pub last_memory_delta_kb: Option<i64>,
+    pub last_memory_message: Option<String>,
+    pub media_files: Vec<MediaFileEntry>,
+    pub media_scanned: bool,
+    pub media_min_mb: u64,
+    pub media_kind_filter: MediaKindFilter,
+    pub media_sort: MediaSort,
+    pub media_search: String,
+    pub selected_media_paths: BTreeSet<String>,
+    pub pending_media_modal: Option<PendingMediaModal>,
+    pub last_media_result: Option<MediaCleanResult>,
+
+    // About & Info + Auto-Update state
     pub about_subtab: AboutSubTab,
     pub supported_search_query: String,
     pub update_check_status: Option<Result<UpdateCheckInfo, String>>,
+    pub show_update_modal: bool,
+    pub hide_update_banner_session: bool,
 
     pub pending_modal: Option<PendingActionModal>,
     pub completion_summary: Option<CompletionSummary>,
@@ -195,6 +280,9 @@ pub struct ColkeApp {
     busy_message: Option<String>,
     hotplug_in_flight: bool,
     last_hotplug_poll: Instant,
+    startup_at: Instant,
+    update_check_in_flight: bool,
+    last_auto_update_attempt: Option<Instant>,
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
 }
@@ -245,9 +333,31 @@ impl ColkeApp {
             selected_history_serial: None,
             show_import_backup_bar: false,
             import_backup_path: String::new(),
+            tools_subtab: ToolsSubTab::Cache,
+            cache_report: None,
+            cache_auto_scanned: false,
+            selected_cache_paths: BTreeSet::new(),
+            last_cache_freed_bytes: None,
+            last_cache_message: None,
+            memory_report: None,
+            memory_auto_scanned: false,
+            selected_memory_pkgs: BTreeSet::new(),
+            last_memory_delta_kb: None,
+            last_memory_message: None,
+            media_files: Vec::new(),
+            media_scanned: false,
+            media_min_mb: 1,
+            media_kind_filter: MediaKindFilter::All,
+            media_sort: MediaSort::Largest,
+            media_search: String::new(),
+            selected_media_paths: BTreeSet::new(),
+            pending_media_modal: None,
+            last_media_result: None,
             about_subtab: AboutSubTab::AboutAndCredits,
             supported_search_query: String::new(),
             update_check_status: None,
+            show_update_modal: false,
+            hide_update_banner_session: false,
             pending_modal: None,
             completion_summary: None,
             toast: None,
@@ -257,6 +367,9 @@ impl ColkeApp {
             busy_message: None,
             hotplug_in_flight: false,
             last_hotplug_poll: Instant::now(),
+            startup_at: Instant::now(),
+            update_check_in_flight: false,
+            last_auto_update_attempt: None,
             tx,
             rx,
         };
@@ -412,11 +525,19 @@ impl ColkeApp {
         });
     }
 
+    pub fn available_update(&self) -> Option<&UpdateCheckInfo> {
+        match self.update_check_status.as_ref() {
+            Some(Ok(info)) if info.is_newer => Some(info),
+            _ => None,
+        }
+    }
+
     pub fn trigger_check_updates(&mut self) {
-        if self.is_busy() {
+        if self.is_busy() || self.update_check_in_flight {
             return;
         }
         let lang = self.settings.language;
+        self.update_check_in_flight = true;
         self.busy_message = Some(
             tr(
                 lang,
@@ -431,8 +552,70 @@ impl ColkeApp {
                 "Checking GitHub Releases API for latest ColkeApp version...".into(),
             ));
             let res = check_latest_github_release();
-            let _ = tx.send(WorkerEvent::UpdateCheckDone(res));
+            let _ = tx.send(WorkerEvent::UpdateCheckDone { silent: false, res });
         });
+    }
+
+    fn trigger_background_update_check(&mut self) {
+        if self.update_check_in_flight {
+            return;
+        }
+        self.update_check_in_flight = true;
+        self.last_auto_update_attempt = Some(Instant::now());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = check_latest_github_release();
+            let _ = tx.send(WorkerEvent::UpdateCheckDone { silent: true, res });
+        });
+    }
+
+    pub fn trigger_download_update_installer(&mut self, url: String, filename: String) {
+        if self.is_busy() {
+            return;
+        }
+        let lang = self.settings.language;
+        self.busy_message = Some(format!(
+            "{} {filename}...",
+            tr(lang, "Mengunduh update", "Downloading update")
+        ));
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Downloading release asset {filename} from GitHub..."
+            )));
+            let res = download_release_asset(&url, &filename);
+            let _ = tx.send(WorkerEvent::UpdateDownloadDone(res));
+        });
+    }
+
+    /// Background routine: checks GitHub Releases automatically 3s after launch and every 6 hours
+    /// thereafter (with a 30-min backoff if offline), without interrupting the user.
+    fn maybe_poll_github_updates(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_check_updates || self.update_check_in_flight {
+            return;
+        }
+        // Wait 3s after launch so ADB scan completes smoothly first
+        if self.startup_at.elapsed() < Duration::from_secs(3) {
+            ctx.request_repaint_after(Duration::from_secs(3));
+            return;
+        }
+        // Respect 30-minute retry backoff if a previous background check failed (e.g. offline)
+        if let Some(last_attempt) = self.last_auto_update_attempt
+            && last_attempt.elapsed() < Duration::from_secs(30 * 60)
+        {
+            return;
+        }
+
+        const PERIODIC_INTERVAL_SECS: i64 = 6 * 3600;
+        let now_epoch = Local::now().timestamp();
+        let overdue = self.settings.last_update_check_epoch <= 0
+            || now_epoch.saturating_sub(self.settings.last_update_check_epoch)
+                >= PERIODIC_INTERVAL_SECS
+            || self.update_check_status.is_none();
+
+        if overdue {
+            self.trigger_background_update_check();
+        }
     }
 
     pub fn trigger_wireless_connect(&mut self, addr: String) {
@@ -772,6 +955,293 @@ impl ColkeApp {
         }
     }
 
+    // ==================== TOOLS WORKERS (CACHE / MEMORY / MEDIA) ====================
+
+    pub fn trigger_scan_caches(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Scanning external caches...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Scanning external caches & thumbnails on {serial}..."
+            )));
+            let res = adb.scan_external_caches(&serial);
+            let _ = tx.send(WorkerEvent::CacheScanDone(res));
+        });
+    }
+
+    pub fn trigger_trim_system_caches(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(if dry_run {
+            "Simulating pm trim-caches...".into()
+        } else {
+            "Cleaning app caches (pm trim-caches)...".into()
+        });
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "-> pm trim-caches 999G{}",
+                if dry_run { " [DRY RUN]" } else { "" }
+            )));
+            match adb.trim_system_caches(&serial, dry_run) {
+                Ok((freed, msg)) => {
+                    let _ = tx.send(WorkerEvent::LogLine(format!(
+                        "   [OK] {msg} (+{})",
+                        format_bytes(freed)
+                    )));
+                    let _ = tx.send(WorkerEvent::CacheCleanDone {
+                        freed_bytes: freed,
+                        dry_run,
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::LogLine(format!("   [FAIL] {e}")));
+                    let _ = tx.send(WorkerEvent::CacheCleanDone {
+                        freed_bytes: 0,
+                        dry_run,
+                        message: e,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn trigger_clean_external_caches(&mut self, targets: Vec<(String, u64)>) {
+        if self.is_busy() || targets.is_empty() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!(
+            "Cleaning {} cache folders{}...",
+            targets.len(),
+            if dry_run { " [DRY RUN]" } else { "" }
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(
+            move || match adb.clean_external_cache_paths(&serial, &targets, dry_run) {
+                Ok((cnt, bytes)) => {
+                    let msg = format!(
+                        "{cnt} folder cache dibersihkan (~{}){}",
+                        format_bytes(bytes),
+                        if dry_run { " [DRY RUN]" } else { "" }
+                    );
+                    let _ = tx.send(WorkerEvent::LogLine(format!("   [OK] {msg}")));
+                    let _ = tx.send(WorkerEvent::CacheCleanDone {
+                        freed_bytes: bytes,
+                        dry_run,
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::CacheCleanDone {
+                        freed_bytes: 0,
+                        dry_run,
+                        message: e,
+                    });
+                }
+            },
+        );
+    }
+
+    pub fn trigger_scan_memory(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Scanning RAM & running processes...".into());
+        let adb = self.adb.clone();
+        let pkgs = self.packages.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Reading /proc/meminfo & running processes on {serial}..."
+            )));
+            let res = adb.scan_memory(&serial, &pkgs);
+            let _ = tx.send(WorkerEvent::MemoryScanDone(res));
+        });
+    }
+
+    pub fn trigger_optimize_memory(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(if dry_run {
+            "Simulating am kill-all...".into()
+        } else {
+            "Optimizing background RAM (am kill-all)...".into()
+        });
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "-> am kill-all{}",
+                if dry_run { " [DRY RUN]" } else { "" }
+            )));
+            match adb.optimize_memory_kill_all(&serial, dry_run) {
+                Ok((before, after, msg)) => {
+                    let _ = tx.send(WorkerEvent::MemoryCleanDone {
+                        before,
+                        after,
+                        dry_run,
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::MemoryCleanDone {
+                        before: RamInfo::default(),
+                        after: RamInfo::default(),
+                        dry_run,
+                        message: e,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn trigger_force_stop_selected(&mut self, packages: Vec<String>) {
+        if self.is_busy() || packages.is_empty() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!(
+            "Force-stopping {} apps{}...",
+            packages.len(),
+            if dry_run { " [DRY RUN]" } else { "" }
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(
+            move || match adb.force_stop_packages(&serial, &packages, dry_run) {
+                Ok((stopped, before, after)) => {
+                    let msg = format!(
+                        "{stopped} aplikasi dihentikan (am force-stop){}",
+                        if dry_run { " [DRY RUN]" } else { "" }
+                    );
+                    let _ = tx.send(WorkerEvent::LogLine(format!("   [OK] {msg}")));
+                    let _ = tx.send(WorkerEvent::MemoryCleanDone {
+                        before,
+                        after,
+                        dry_run,
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::MemoryCleanDone {
+                        before: RamInfo::default(),
+                        after: RamInfo::default(),
+                        dry_run,
+                        message: e,
+                    });
+                }
+            },
+        );
+    }
+
+    pub fn trigger_scan_media(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let min_kb = self.media_min_mb.max(1) * 1024;
+        self.busy_message = Some(format!(
+            "Scanning photos/videos (>= {} MB)...",
+            self.media_min_mb
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Scanning media files (>= {min_kb} KB) on {serial}..."
+            )));
+            let res = adb.scan_large_media(&serial, min_kb);
+            let _ = tx.send(WorkerEvent::MediaScanDone(res));
+        });
+    }
+
+    pub fn trigger_preview_media(&mut self, remote_path: String) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Pulling media preview...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Pulling preview: {remote_path}"
+            )));
+            let res = adb.pull_media_for_preview(&serial, &remote_path);
+            let _ = tx.send(WorkerEvent::MediaPreviewReady(res));
+        });
+    }
+
+    pub fn trigger_process_media(&mut self, modal: PendingMediaModal) {
+        if self.is_busy() || modal.files.is_empty() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!(
+            "{} ({} files){}...",
+            if modal.delete_from_phone {
+                if modal.backup_to_pc {
+                    "Backup & deleting media"
+                } else {
+                    "Deleting media"
+                }
+            } else {
+                "Backing up media to PC"
+            },
+            modal.files.len(),
+            if dry_run { " [DRY RUN]" } else { "" }
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = adb.process_media_files(
+                &serial,
+                &modal.files,
+                modal.backup_to_pc,
+                modal.delete_from_phone,
+                dry_run,
+            );
+            let _ = tx.send(WorkerEvent::MediaProcessDone(res));
+        });
+    }
+
     fn poll_worker(&mut self) {
         let c = self.colors();
         while let Ok(ev) = self.rx.try_recv() {
@@ -830,27 +1300,81 @@ impl ColkeApp {
                         }
                     }
                 }
-                WorkerEvent::UpdateCheckDone(res) => {
-                    self.busy_message = None;
+                WorkerEvent::UpdateCheckDone { silent, res } => {
+                    self.update_check_in_flight = false;
+                    if !silent {
+                        self.busy_message = None;
+                    }
                     match &res {
-                        Ok(info) if info.is_newer => {
-                            self.log(format!("Update available: {}", info.latest_tag));
-                            self.toast = Some((
-                                format!("Update ColkeApp {} tersedia di GitHub!", info.latest_tag),
-                                c.amber,
-                            ));
-                        }
                         Ok(info) => {
-                            self.log(format!(
-                                "ColkeApp is up to date ({}).",
-                                info.current_version
-                            ));
+                            self.settings.last_update_check_epoch = Local::now().timestamp();
+                            self.persist_settings();
+                            if info.is_newer {
+                                self.log(format!(
+                                    "New ColkeApp update available on GitHub: {} (installed {})",
+                                    info.latest_tag, info.current_version
+                                ));
+                                if !silent {
+                                    self.hide_update_banner_session = false;
+                                    self.show_update_modal = true;
+                                    self.toast = Some((
+                                        format!(
+                                            "Update ColkeApp {} tersedia di GitHub!",
+                                            info.latest_tag
+                                        ),
+                                        c.amber,
+                                    ));
+                                }
+                            } else {
+                                self.log(format!(
+                                    "ColkeApp is up to date ({}).",
+                                    info.current_version
+                                ));
+                                if !silent {
+                                    self.toast = Some((
+                                        format!(
+                                            "ColkeApp sudah versi terbaru ({}).",
+                                            info.current_version
+                                        ),
+                                        c.green,
+                                    ));
+                                }
+                            }
+                            self.update_check_status = Some(res);
                         }
                         Err(e) => {
-                            self.log(format!("Update check failed: {e}"));
+                            self.log(format!("Update check skipped/failed: {e}"));
+                            if !silent {
+                                self.update_check_status = Some(Err(e.clone()));
+                                self.toast = Some((e.clone(), c.amber));
+                            }
                         }
                     }
-                    self.update_check_status = Some(res);
+                }
+                WorkerEvent::UpdateDownloadDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(path) => {
+                            let fname = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("ColkeApp update")
+                                .to_string();
+                            self.log(format!("Update installer downloaded: {}", path.display()));
+                            self.toast =
+                                Some((format!("Update diunduh ke Downloads: {fname}"), c.green));
+                            reveal_in_file_manager(&path, true);
+                            #[cfg(target_os = "macos")]
+                            if path.extension().and_then(|s| s.to_str()) == Some("dmg") {
+                                open_file_default(&path);
+                            }
+                            self.show_update_modal = false;
+                        }
+                        Err(e) => {
+                            self.log(format!("Update download failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
                 }
                 WorkerEvent::WirelessResult(res) => {
                     self.busy_message = None;
@@ -893,7 +1417,21 @@ impl ColkeApp {
                         }
                     }
 
+                    let prev_serial = self.active_device_info.as_ref().map(|d| d.serial.clone());
                     self.active_device_info = device_info.map(|b| *b);
+                    let next_serial = self.active_device_info.as_ref().map(|d| d.serial.clone());
+                    if prev_serial != next_serial {
+                        self.cache_report = None;
+                        self.cache_auto_scanned = false;
+                        self.selected_cache_paths.clear();
+                        self.memory_report = None;
+                        self.memory_auto_scanned = false;
+                        self.selected_memory_pkgs.clear();
+                        self.media_files.clear();
+                        self.media_scanned = false;
+                        self.selected_media_paths.clear();
+                        self.last_media_result = None;
+                    }
 
                     match packages {
                         Ok(list) => {
@@ -982,6 +1520,143 @@ impl ColkeApp {
                     if !dry_run {
                         self.selected_packages.clear();
                         self.trigger_full_refresh();
+                    }
+                }
+                WorkerEvent::CacheScanDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(rep) => {
+                            self.log(format!(
+                                "Cache scan done: {} external cache folders ({}).",
+                                rep.external_caches.len(),
+                                format_bytes(rep.total_external_bytes)
+                            ));
+                            self.cache_report = Some(rep);
+                            self.selected_cache_paths.clear();
+                        }
+                        Err(e) => {
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::CacheCleanDone {
+                    freed_bytes,
+                    dry_run,
+                    message,
+                } => {
+                    self.busy_message = None;
+                    self.last_cache_freed_bytes = Some(freed_bytes);
+                    self.last_cache_message = Some(message.clone());
+                    self.toast = Some((
+                        if freed_bytes > 0 {
+                            format!("{message} (+{} dibebaskan)", format_bytes(freed_bytes))
+                        } else {
+                            message
+                        },
+                        c.green,
+                    ));
+                    if !dry_run {
+                        self.selected_cache_paths.clear();
+                        self.trigger_scan_caches();
+                    }
+                }
+                WorkerEvent::MemoryScanDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(rep) => {
+                            self.log(format!(
+                                "RAM scan done: {}% used ({} available), {} processes.",
+                                rep.ram.used_percent(),
+                                format_bytes(rep.ram.available_kb * 1024),
+                                rep.processes.len()
+                            ));
+                            self.memory_report = Some(rep);
+                            self.selected_memory_pkgs.clear();
+                        }
+                        Err(e) => {
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::MemoryCleanDone {
+                    before,
+                    after,
+                    dry_run,
+                    message,
+                } => {
+                    self.busy_message = None;
+                    let delta_kb = after.available_kb as i64 - before.available_kb as i64;
+                    self.last_memory_delta_kb = Some(delta_kb);
+                    self.last_memory_message = Some(message.clone());
+                    let toast_msg = if delta_kb > 0 {
+                        format!(
+                            "{message} (+{} RAM dibebaskan)",
+                            format_bytes(delta_kb as u64 * 1024)
+                        )
+                    } else {
+                        message
+                    };
+                    self.toast = Some((toast_msg, c.green));
+                    if !dry_run {
+                        self.selected_memory_pkgs.clear();
+                        self.trigger_scan_memory();
+                    }
+                }
+                WorkerEvent::MediaScanDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(list) => {
+                            let total_b: u64 = list.iter().map(|m| m.size_bytes).sum();
+                            self.log(format!(
+                                "Media scan done: {} files ({}).",
+                                list.len(),
+                                format_bytes(total_b)
+                            ));
+                            self.media_files = list;
+                            self.media_scanned = true;
+                            self.selected_media_paths.clear();
+                        }
+                        Err(e) => {
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::MediaPreviewReady(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(local_path) => {
+                            self.log(format!("Opening preview: {}", local_path.display()));
+                            open_file_default(&local_path);
+                        }
+                        Err(e) => {
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::MediaProcessDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(summary) => {
+                            let msg = format!(
+                                "Media selesai{}: {} backup, {} dihapus (~{})",
+                                if summary.dry_run { " [DRY RUN]" } else { "" },
+                                summary.backed_up_count,
+                                summary.deleted_count,
+                                format_bytes(summary.bytes_reclaimed)
+                            );
+                            self.log(msg.clone());
+                            let dry = summary.dry_run;
+                            let del_cnt = summary.deleted_count;
+                            self.last_media_result = Some(summary);
+                            self.toast = Some((msg, c.green));
+                            if !dry && del_cnt > 0 {
+                                self.selected_media_paths.clear();
+                                self.trigger_scan_media();
+                            }
+                        }
+                        Err(e) => {
+                            self.toast = Some((e, c.red));
+                        }
                     }
                 }
             }
@@ -1718,12 +2393,352 @@ impl ColkeApp {
             self.show_wireless_modal = true;
         }
     }
+
+    fn render_media_confirmation_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        let Some(modal) = self.pending_media_modal.take() else {
+            return;
+        };
+        let c = self.colors();
+        let lang = self.settings.language;
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut keep_open = true;
+        let mut confirmed = false;
+        let total_bytes: u64 = modal.files.iter().map(|f| f.size_bytes).sum();
+
+        let title = if !modal.delete_from_phone {
+            tr(
+                lang,
+                "Konfirmasi Backup Media ke PC",
+                "Confirm Media Backup to PC",
+            )
+        } else if modal.backup_to_pc {
+            tr(
+                lang,
+                "Konfirmasi Backup & Hapus Media",
+                "Confirm Backup & Delete Media",
+            )
+        } else {
+            tr(
+                lang,
+                "Konfirmasi Hapus Permanen Media",
+                "Confirm Permanent Media Delete",
+            )
+        };
+
+        egui::Window::new(title)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(540.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if self.dry_run {
+                        badge(ui, "DRY RUN", c.accent, c.blue_bg);
+                    }
+                    if modal.backup_to_pc {
+                        badge(
+                            ui,
+                            tr(lang, "Backup ke PC: AKTIF", "Backup to PC: ON"),
+                            c.green,
+                            c.green_bg,
+                        );
+                    } else if modal.delete_from_phone {
+                        badge(
+                            ui,
+                            tr(lang, "TANPA BACKUP (PERMANEN)", "NO BACKUP (PERMANENT)"),
+                            c.red,
+                            c.red_bg,
+                        );
+                    }
+                    badge(
+                        ui,
+                        &format!("{} file • ~{}", modal.files.len(), format_bytes(total_bytes)),
+                        c.amber,
+                        c.amber_bg,
+                    );
+                });
+                ui.add_space(8.0);
+
+                if modal.delete_from_phone && !modal.backup_to_pc {
+                    Frame::new()
+                        .fill(c.red_bg)
+                        .stroke(Stroke::new(1.0, c.red_border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "PERINGATAN: Foto/video yang dihapus tanpa backup ke PC tidak dapat dikembalikan lewat ADB.",
+                                    "WARNING: Deleting photos/videos without PC backup is permanent and cannot be undone via ADB.",
+                                ))
+                                .strong()
+                                .size(12.0)
+                                .color(c.red),
+                            );
+                        });
+                    ui.add_space(8.0);
+                }
+
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                            for f in &modal.files {
+                                ui.horizontal(|ui| {
+                                    status_dot(ui, c.amber, 2.5);
+                                    ui.label(RichText::new(&f.file_name).strong().size(12.0));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "({}) — {}",
+                                            format_bytes(f.size_bytes),
+                                            f.folder_display
+                                        ))
+                                        .size(11.0)
+                                        .color(c.muted),
+                                    );
+                                });
+                            }
+                        });
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let cta_lbl = if self.dry_run {
+                            tr(lang, "Jalankan Simulasi", "Run Simulation")
+                        } else if !modal.delete_from_phone {
+                            tr(lang, "Mulai Backup ke PC", "Start PC Backup")
+                        } else if modal.backup_to_pc {
+                            tr(lang, "Backup & Hapus Sekarang", "Backup & Delete Now")
+                        } else {
+                            tr(lang, "Hapus Permanen", "Delete Permanently")
+                        };
+                        let cta_col = if self.dry_run || !modal.delete_from_phone {
+                            c.accent_btn
+                        } else {
+                            c.danger_btn
+                        };
+                        if primary_button(ui, &c, cta_lbl, true, cta_col).clicked() {
+                            confirmed = true;
+                            keep_open = false;
+                        }
+                        if ui.button(tr(lang, "Batal", "Cancel")).clicked() {
+                            keep_open = false;
+                        }
+                    });
+                });
+            });
+
+        if confirmed {
+            self.trigger_process_media(modal);
+        } else if keep_open {
+            self.pending_media_modal = Some(modal);
+        }
+    }
+
+    fn render_update_available_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        if !self.show_update_modal {
+            return;
+        }
+        let Some(info) = self.available_update().cloned() else {
+            self.show_update_modal = false;
+            return;
+        };
+
+        let c = self.colors();
+        let lang = self.settings.language;
+        let busy = self.is_busy();
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut close = false;
+        let mut dismiss_forever = false;
+        let mut trigger_download: Option<(String, String)> = None;
+
+        egui::Window::new(tr(
+            lang,
+            "Update ColkeApp Tersedia!",
+            "ColkeApp Update Available!",
+        ))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(560.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                brand_emblem(ui, &c, 42.0);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&info.release_name).size(17.0).strong());
+                        badge(
+                            ui,
+                            &format!("{} → {}", info.current_version, info.latest_tag),
+                            c.green,
+                            c.green_bg,
+                        );
+                    });
+                    let date_note = if info.published_at.is_empty() {
+                        tr(lang, "Rilis resmi GitHub", "Official GitHub Release").to_string()
+                    } else {
+                        format!(
+                            "{} • {}",
+                            tr(lang, "Dirilis", "Published"),
+                            info.published_at
+                        )
+                    };
+                    ui.label(RichText::new(date_note).size(11.5).color(c.muted));
+                });
+            });
+
+            ui.add_space(10.0);
+
+            // Matched OS binary card
+            if let (Some(name), Some(url)) = (&info.asset_name, &info.asset_download_url) {
+                Frame::new()
+                    .fill(c.blue_bg)
+                    .stroke(Stroke::new(1.0, c.accent))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            tool_icon(ui, ToolIconKind::BackupZip, 32.0, c.accent, c.bg_card, true);
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Installer Cocok untuk Komputer Anda:",
+                                        "Matched Installer for Your Computer:",
+                                    ))
+                                    .size(11.0)
+                                    .color(c.accent)
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{name} ({})",
+                                        format_bytes(info.asset_size_bytes)
+                                    ))
+                                    .monospace()
+                                    .size(11.5)
+                                    .strong(),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if primary_button(
+                                        ui,
+                                        &c,
+                                        tr(lang, "Download Installer", "Download Installer"),
+                                        !busy,
+                                        c.accent_btn,
+                                    )
+                                    .clicked()
+                                    {
+                                        trigger_download = Some((url.clone(), name.clone()));
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+
+            // Release Notes from GitHub
+            ui.label(
+                RichText::new(tr(lang, "Catatan Rilis (GitHub):", "Release Notes (GitHub):"))
+                    .size(12.0)
+                    .strong()
+                    .color(c.text_secondary),
+            );
+            ui.add_space(4.0);
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                        let notes = if info.release_notes.is_empty() {
+                            tr(
+                                lang,
+                                "Buka halaman GitHub Releases untuk melihat daftar perubahan lengkap.",
+                                "Open GitHub Releases to view the full list of changes.",
+                            )
+                        } else {
+                            info.release_notes.as_str()
+                        };
+                        ui.label(RichText::new(notes).size(12.0).color(c.text_secondary));
+                    });
+                });
+
+            #[cfg(target_os = "macos")]
+            {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Tips macOS: Setelah drag ColkeApp.app baru ke Applications, jalankan `xattr -cr /Applications/ColkeApp.app` jika Gatekeeper muncul.",
+                        "macOS tip: After dragging the new ColkeApp.app to Applications, run `xattr -cr /Applications/ColkeApp.app` if prompted by Gatekeeper.",
+                    ))
+                    .size(11.0)
+                    .color(c.muted),
+                );
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.hyperlink_to(
+                    RichText::new(tr(
+                        lang,
+                        "Buka GitHub Releases →",
+                        "Open GitHub Releases →",
+                    ))
+                    .color(c.accent)
+                    .strong(),
+                    &info.release_url,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr(lang, "Ingatkan Nanti", "Remind Later")).clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .button(tr(lang, "Abaikan Versi Ini", "Skip This Version"))
+                        .clicked()
+                    {
+                        dismiss_forever = true;
+                        close = true;
+                    }
+                });
+            });
+        });
+
+        if dismiss_forever {
+            self.settings.dismissed_update_tag = Some(info.latest_tag);
+            self.persist_settings();
+        }
+        if close {
+            self.show_update_modal = false;
+        }
+        if let Some((url, name)) = trigger_download {
+            self.trigger_download_update_installer(url, name);
+        }
+    }
 }
 
 impl eframe::App for ColkeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
         self.maybe_poll_usb_hotplug(ui.ctx());
+        self.maybe_poll_github_updates(ui.ctx());
         if self.is_busy() {
             ui.ctx().request_repaint();
         }
@@ -1745,6 +2760,29 @@ impl eframe::App for ColkeApp {
                     ui.add_space(2.0);
                     ui.label(RichText::new("ColkeApp").size(16.5).strong().color(c.text));
                     badge(ui, &format!("v{APP_VERSION}"), c.accent, c.blue_bg);
+
+                    if let Some(upd) = self.available_update().cloned() {
+                        let upd_btn = egui::Button::new(
+                            RichText::new(format!("Update {} ↑", upd.latest_tag))
+                                .size(11.0)
+                                .strong()
+                                .color(c.amber),
+                        )
+                        .fill(c.amber_bg)
+                        .stroke(Stroke::new(1.0, c.amber))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui
+                            .add(upd_btn)
+                            .on_hover_text(tr(
+                                lang,
+                                "Versi baru ColkeApp tersedia di GitHub — klik untuk melihat & mengunduh.",
+                                "New ColkeApp release available on GitHub — click to view & download.",
+                            ))
+                            .clicked()
+                        {
+                            self.show_update_modal = true;
+                        }
+                    }
 
                     ui.separator();
 
@@ -1935,6 +2973,7 @@ impl eframe::App for ColkeApp {
                     &c,
                     &mut self.active_tab,
                     ActiveTab::DeviceCheck,
+                    ToolIconKind::ShieldCheck,
                     tr(lang, "Device Check", "Device Check"),
                     dev_badge.map(|(t, col)| (t.to_string(), col)),
                 );
@@ -1943,6 +2982,7 @@ impl eframe::App for ColkeApp {
                     &c,
                     &mut self.active_tab,
                     ActiveTab::Presets,
+                    ToolIconKind::Bolt,
                     "Quick Presets",
                     Some((preset_n.to_string(), c.accent)),
                 );
@@ -1951,6 +2991,7 @@ impl eframe::App for ColkeApp {
                     &c,
                     &mut self.active_tab,
                     ActiveTab::Packages,
+                    ToolIconKind::Boxes,
                     "Packages",
                     if active_pkg_n > 0 {
                         Some((active_pkg_n.to_string(), c.muted))
@@ -1963,6 +3004,7 @@ impl eframe::App for ColkeApp {
                     &c,
                     &mut self.active_tab,
                     ActiveTab::History,
+                    ToolIconKind::HistoryClock,
                     "History",
                     if hist_n > 0 {
                         Some((hist_n.to_string(), c.muted))
@@ -1970,18 +3012,33 @@ impl eframe::App for ColkeApp {
                         None
                     },
                 );
+                nav_item(
+                    ui,
+                    &c,
+                    &mut self.active_tab,
+                    ActiveTab::Tools,
+                    ToolIconKind::Cache,
+                    "Tools",
+                    Some(("3".to_string(), c.green)),
+                );
 
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
 
+                let about_badge = if self.available_update().is_some() {
+                    Some(("UPDATE".to_string(), c.amber))
+                } else {
+                    Some((format!("v{APP_VERSION}"), c.accent))
+                };
                 nav_item(
                     ui,
                     &c,
                     &mut self.active_tab,
                     ActiveTab::About,
+                    ToolIconKind::InfoSpark,
                     tr(lang, "About & Info", "About & Info"),
-                    Some((format!("v{APP_VERSION}"), c.accent)),
+                    about_badge,
                 );
 
                 // Anchored bottom status card
@@ -2052,6 +3109,123 @@ impl eframe::App for ColkeApp {
                 wizard_bar::render(self, ui);
                 ui.add_space(12.0);
 
+                // Automatic GitHub Update Notification Banner (dismissible per session or per version)
+                if let Some(upd) = self.available_update().cloned()
+                    && !self.hide_update_banner_session
+                    && self.settings.dismissed_update_tag.as_deref() != Some(upd.latest_tag.as_str())
+                {
+                    let busy = self.is_busy();
+                    let mut dl_now: Option<(String, String)> = None;
+                    let mut open_modal = false;
+                    let mut skip_ver = false;
+
+                    Frame::new()
+                        .fill(c.amber_bg)
+                        .stroke(Stroke::new(1.2, c.amber))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                tool_icon(ui, ToolIconKind::Bolt, 30.0, c.amber, c.bg_card, true);
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        badge(ui, "UPDATE TERSEDIA", c.amber, c.bg_card);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "ColkeApp {} ({}: {})",
+                                                upd.latest_tag,
+                                                tr(lang, "terpasang", "installed"),
+                                                upd.current_version
+                                            ))
+                                            .strong()
+                                            .size(13.0),
+                                        );
+                                        if upd.asset_size_bytes > 0 {
+                                            badge(
+                                                ui,
+                                                &format_bytes(upd.asset_size_bytes),
+                                                c.text_secondary,
+                                                c.bg_card,
+                                            );
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Rilis terbaru tersedia di GitHub. Klik Update untuk melihat catatan rilis & mengunduh installer otomatis.",
+                                            "A new GitHub release is ready. Click Update to view release notes & download the matched installer.",
+                                        ))
+                                        .size(11.5)
+                                        .color(c.text_secondary),
+                                    );
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("✕")
+                                            .on_hover_text(tr(lang, "Tutup sesi ini", "Hide for this session"))
+                                            .clicked()
+                                        {
+                                            self.hide_update_banner_session = true;
+                                        }
+                                        if ui
+                                            .button(tr(lang, "Abaikan", "Skip"))
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Jangan tampilkan banner lagi untuk versi ini",
+                                                "Skip notification for this version",
+                                            ))
+                                            .clicked()
+                                        {
+                                            skip_ver = true;
+                                        }
+                                        if let (Some(name), Some(url)) =
+                                            (&upd.asset_name, &upd.asset_download_url)
+                                            && ui
+                                                .add_enabled(
+                                                    !busy,
+                                                    egui::Button::new(tr(
+                                                        lang,
+                                                        "Download Langsung",
+                                                        "Direct Download",
+                                                    )),
+                                                )
+                                                .clicked()
+                                        {
+                                            dl_now = Some((url.clone(), name.clone()));
+                                        }
+                                        if primary_button(
+                                            ui,
+                                            &c,
+                                            tr(lang, "Lihat & Update", "View & Update"),
+                                            true,
+                                            c.accent_btn,
+                                        )
+                                        .clicked()
+                                        {
+                                            open_modal = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(10.0);
+
+                    if skip_ver {
+                        self.settings.dismissed_update_tag = Some(upd.latest_tag);
+                        self.persist_settings();
+                    }
+                    if open_modal {
+                        self.show_update_modal = true;
+                    }
+                    if let Some((url, name)) = dl_now {
+                        self.trigger_download_update_installer(url, name);
+                    }
+                }
+
                 if let Some((msg, color)) = self.toast.clone() {
                     Frame::new()
                         .fill(c.bg_card)
@@ -2080,6 +3254,7 @@ impl eframe::App for ColkeApp {
                     ActiveTab::Presets => presets_view::render(self, ui),
                     ActiveTab::Packages => packages_view::render(self, ui),
                     ActiveTab::History => history_view::render(self, ui),
+                    ActiveTab::Tools => tools_view::render(self, ui),
                     ActiveTab::About => about_view::render(self, ui),
                 }
             });
@@ -2088,6 +3263,8 @@ impl eframe::App for ColkeApp {
         self.render_confirmation_modal(ui.ctx(), scope.with("modal_confirm_bg"));
         self.render_wireless_modal(ui.ctx(), scope.with("modal_wireless_bg"));
         self.render_usb_guide_modal(ui.ctx(), scope.with("modal_usb_guide_bg"));
+        self.render_media_confirmation_modal(ui.ctx(), scope.with("modal_media_bg"));
+        self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
         self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
     }
 }
@@ -2097,12 +3274,13 @@ fn nav_item(
     c: &ThemeColors,
     current: &mut ActiveTab,
     target: ActiveTab,
+    icon: ToolIconKind,
     label: &str,
     right_badge: Option<(String, Color32)>,
 ) {
     let selected = *current == target;
     let width = ui.available_width();
-    let height = 34.0;
+    let height = 36.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
 
     if resp.hovered() {
@@ -2130,9 +3308,16 @@ fn nav_item(
         painter.rect_filled(bar, CornerRadius::same(2), c.accent);
     }
 
+    let icon_col = if selected { c.accent } else { c.muted };
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 21.0, rect.center().y),
+        egui::vec2(15.0, 15.0),
+    );
+    paint_mini_icon(painter, icon_rect, icon, icon_col);
+
     let text_col = if selected { c.text } else { c.text_secondary };
     painter.text(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
+        egui::pos2(rect.left() + 36.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.0),
