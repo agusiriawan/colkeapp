@@ -1,6 +1,7 @@
 pub mod about_view;
 pub mod device_view;
 pub mod history_view;
+pub mod kpi_view;
 pub mod packages_view;
 pub mod perf_views;
 pub mod phone_stage;
@@ -476,6 +477,7 @@ pub enum ToolIconKind {
     HistoryClock,
     BackupZip,
     InfoSpark,
+    Trophy,
 }
 
 /// Allocates and paints a crisp vector squircle icon for Deck Cards, headers, and empty states.
@@ -856,6 +858,60 @@ fn paint_icon_glyph(
                     Pos2::new(c.x, c.y + r * 0.50),
                 ],
                 Stroke::new(sw * 1.1, fg),
+            );
+        }
+        ToolIconKind::Trophy => {
+            // Crisp geometric victory trophy (cup + twin handles + stem + base)
+            let cup = egui::Rect::from_min_max(
+                Pos2::new(c.x - s * 0.56, c.y - s * 0.88),
+                Pos2::new(c.x + s * 0.56, c.y + s * 0.14),
+            );
+            p.rect_filled(cup, CornerRadius::same(4), fg.linear_multiply(0.18));
+            p.rect_stroke(
+                cup,
+                CornerRadius::same(4),
+                Stroke::new(sw, fg),
+                egui::StrokeKind::Inside,
+            );
+            // Left & right handles
+            let lh = egui::Rect::from_min_max(
+                Pos2::new(c.x - s * 0.92, c.y - s * 0.68),
+                Pos2::new(cup.left() + 1.0, c.y - s * 0.08),
+            );
+            let rh = egui::Rect::from_min_max(
+                Pos2::new(cup.right() - 1.0, c.y - s * 0.68),
+                Pos2::new(c.x + s * 0.92, c.y - s * 0.08),
+            );
+            p.rect_stroke(
+                lh,
+                CornerRadius::same(4),
+                Stroke::new(sw * 0.9, fg),
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                rh,
+                CornerRadius::same(4),
+                Stroke::new(sw * 0.9, fg),
+                egui::StrokeKind::Inside,
+            );
+            // Stem & pedestal
+            p.line_segment(
+                [Pos2::new(c.x, cup.bottom()), Pos2::new(c.x, c.y + s * 0.62)],
+                Stroke::new(sw * 1.1, fg),
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.52, c.y + s * 0.66),
+                    Pos2::new(c.x + s * 0.52, c.y + s * 0.66),
+                ],
+                Stroke::new(sw * 1.25, fg),
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.66, c.y + s * 0.90),
+                    Pos2::new(c.x + s * 0.66, c.y + s * 0.90),
+                ],
+                Stroke::new(sw * 1.35, fg),
             );
         }
     }

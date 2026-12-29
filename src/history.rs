@@ -1,6 +1,7 @@
 use crate::models::{
     ActionResultRecord, AppSettings, BackupImportSummary, DebloatAction, DebloatSession,
-    DeviceHistory, DeviceInfo, HistoryStore, PackageEntry, Preset, format_bytes,
+    DeviceHistory, DeviceInfo, HistoryStore, OptimizationStats, PackageEntry, Preset, WinCategory,
+    WinMilestone, format_bytes,
 };
 use crate::presets::lookup_package_meta;
 use chrono::Local;
@@ -129,6 +130,7 @@ pub fn upsert_device_snapshot(
             initial_package_count: installed_names.len(),
             initial_packages_snapshot: installed_names.clone(),
             sessions: Vec::new(),
+            optimization_stats: OptimizationStats::default(),
         });
 
     entry.brand = info.brand.clone();
@@ -169,6 +171,7 @@ pub fn record_session(
             initial_package_count: 0,
             initial_packages_snapshot: Vec::new(),
             sessions: Vec::new(),
+            optimization_stats: OptimizationStats::default(),
         });
 
     entry.last_seen = timestamp.clone();
@@ -193,6 +196,54 @@ pub fn record_session(
         }
     }
 
+    if !dry_run {
+        let mut debloated_pkgs = 0u32;
+        let mut debloated_bytes = 0u64;
+        let mut apk_backups = 0u32;
+        for r in &results {
+            if r.success
+                && matches!(
+                    r.action,
+                    DebloatAction::UninstallUser0 | DebloatAction::Disable
+                )
+            {
+                debloated_pkgs += 1;
+                debloated_bytes = debloated_bytes.saturating_add(r.size_bytes);
+                if r.backup_apk_dir.is_some() {
+                    apk_backups += 1;
+                }
+            }
+        }
+        if debloated_pkgs > 0 {
+            // Ensure any pre-existing historical sessions are reflected before incrementing.
+            let mut stats = entry.effective_kpi();
+            stats.bloat_packages_removed =
+                stats.bloat_packages_removed.saturating_add(debloated_pkgs);
+            stats.bloat_bytes_freed = stats.bloat_bytes_freed.saturating_add(debloated_bytes);
+            stats.debloat_sessions = stats.debloat_sessions.saturating_add(1);
+            stats.apk_backups_saved = stats.apk_backups_saved.saturating_add(apk_backups);
+            let headline = if debloated_bytes > 0 {
+                format!(
+                    "{debloated_pkgs} bloatware lenyap (~{})",
+                    format_bytes(debloated_bytes)
+                )
+            } else {
+                format!("{debloated_pkgs} bloatware lenyap")
+            };
+            stats.push_win(WinMilestone {
+                timestamp: timestamp.clone(),
+                category: WinCategory::Debloat,
+                device_name: info.friendly_title(),
+                headline,
+                detail: preset_name
+                    .clone()
+                    .unwrap_or_else(|| "Manual Selection".into()),
+                bytes_reclaimed: debloated_bytes,
+            });
+            entry.optimization_stats = stats;
+        }
+    }
+
     entry.sessions.push(DebloatSession {
         id: session_id,
         timestamp,
@@ -200,6 +251,229 @@ pub fn record_session(
         dry_run,
         results,
     });
+}
+
+fn ensure_device_entry<'a>(
+    store: &'a mut HistoryStore,
+    info: &DeviceInfo,
+    timestamp: &str,
+) -> &'a mut DeviceHistory {
+    let entry = store
+        .devices
+        .entry(info.serial.clone())
+        .or_insert_with(|| DeviceHistory {
+            serial: info.serial.clone(),
+            brand: info.brand.clone(),
+            model: info.model.clone(),
+            device_codename: info.device_codename.clone(),
+            os_display: info.os_display.clone(),
+            android_version: info.android_version.clone(),
+            first_seen: timestamp.to_string(),
+            last_seen: timestamp.to_string(),
+            initial_package_count: 0,
+            initial_packages_snapshot: Vec::new(),
+            sessions: Vec::new(),
+            optimization_stats: OptimizationStats::default(),
+        });
+    entry.last_seen = timestamp.to_string();
+    entry.os_display = info.os_display.clone();
+    entry
+}
+
+pub fn record_cache_win(store: &mut HistoryStore, info: &DeviceInfo, freed_bytes: u64) {
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.cache_sessions = stats.cache_sessions.saturating_add(1);
+    stats.cache_bytes_freed = stats.cache_bytes_freed.saturating_add(freed_bytes);
+    if freed_bytes > stats.best_cache_bytes {
+        stats.best_cache_bytes = freed_bytes;
+    }
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::Cache,
+        device_name: info.friendly_title(),
+        headline: if freed_bytes > 0 {
+            format!("Cache dibuang +{}", format_bytes(freed_bytes))
+        } else {
+            "Cache cleaner selesai".into()
+        },
+        detail: "Cache Cleaner".into(),
+        bytes_reclaimed: freed_bytes,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_memory_win(
+    store: &mut HistoryStore,
+    info: &DeviceInfo,
+    freed_bytes: u64,
+    before_pct: u8,
+    after_pct: u8,
+) {
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.memory_sessions = stats.memory_sessions.saturating_add(1);
+    stats.ram_bytes_freed = stats.ram_bytes_freed.saturating_add(freed_bytes);
+    if freed_bytes >= stats.best_ram_bytes && freed_bytes > 0 {
+        stats.best_ram_bytes = freed_bytes;
+        if before_pct > 0 && after_pct > 0 {
+            stats.best_ram_before_pct = Some(before_pct);
+            stats.best_ram_after_pct = Some(after_pct);
+        }
+    } else if stats.best_ram_before_pct.is_none() && before_pct > after_pct && after_pct > 0 {
+        stats.best_ram_before_pct = Some(before_pct);
+        stats.best_ram_after_pct = Some(after_pct);
+    }
+    let detail = if before_pct > 0 && after_pct > 0 {
+        format!("RAM {before_pct}% -> {after_pct}%")
+    } else {
+        "Memory Cleaner".into()
+    };
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::Memory,
+        device_name: info.friendly_title(),
+        headline: if freed_bytes > 0 {
+            format!("Memory sampah +{}", format_bytes(freed_bytes))
+        } else {
+            format!("RAM dioptimalkan ({detail})")
+        },
+        detail,
+        bytes_reclaimed: freed_bytes,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_media_win(
+    store: &mut HistoryStore,
+    info: &DeviceInfo,
+    deleted_count: usize,
+    backed_up_count: usize,
+    reclaimed_bytes: u64,
+) {
+    if deleted_count == 0 && reclaimed_bytes == 0 {
+        return;
+    }
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.media_files_deleted = stats
+        .media_files_deleted
+        .saturating_add(deleted_count as u32);
+    stats.media_files_backed_up = stats
+        .media_files_backed_up
+        .saturating_add(backed_up_count as u32);
+    stats.media_bytes_freed = stats.media_bytes_freed.saturating_add(reclaimed_bytes);
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::Media,
+        device_name: info.friendly_title(),
+        headline: format!(
+            "{deleted_count} media dibersihkan (+{})",
+            format_bytes(reclaimed_bytes)
+        ),
+        detail: if backed_up_count > 0 {
+            format!("{backed_up_count} file aman di-backup ke PC")
+        } else {
+            "Largest Media Cleaner".into()
+        },
+        bytes_reclaimed: reclaimed_bytes,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_junk_win(
+    store: &mut HistoryStore,
+    info: &DeviceInfo,
+    cleaned_count: usize,
+    freed_bytes: u64,
+) {
+    if cleaned_count == 0 && freed_bytes == 0 {
+        return;
+    }
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.junk_items_cleaned = stats
+        .junk_items_cleaned
+        .saturating_add(cleaned_count as u32);
+    stats.junk_bytes_freed = stats.junk_bytes_freed.saturating_add(freed_bytes);
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::Junk,
+        device_name: info.friendly_title(),
+        headline: format!(
+            "{cleaned_count} sampah dibuang (+{})",
+            format_bytes(freed_bytes)
+        ),
+        detail: "Deep Junk Cleaner".into(),
+        bytes_reclaimed: freed_bytes,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_art_boost_win(
+    store: &mut HistoryStore,
+    info: &DeviceInfo,
+    apps_boosted: usize,
+    mode_label: &str,
+) {
+    if apps_boosted == 0 {
+        return;
+    }
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.art_sessions = stats.art_sessions.saturating_add(1);
+    stats.art_apps_boosted = stats.art_apps_boosted.saturating_add(apps_boosted as u32);
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::ArtBoost,
+        device_name: info.friendly_title(),
+        headline: format!("{apps_boosted} app dioptimalkan (ART Boost)"),
+        detail: mode_label.to_string(),
+        bytes_reclaimed: 0,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_hibernate_win(store: &mut HistoryStore, info: &DeviceInfo, restricted_count: usize) {
+    if restricted_count == 0 {
+        return;
+    }
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.apps_hibernated = stats
+        .apps_hibernated
+        .saturating_add(restricted_count as u32);
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::Hibernate,
+        device_name: info.friendly_title(),
+        headline: format!("{restricted_count} app background di-hibernate"),
+        detail: "App Hibernate (Hemat RAM & Baterai)".into(),
+        bytes_reclaimed: 0,
+    });
+    entry.optimization_stats = stats;
+}
+
+pub fn record_tune_win(store: &mut HistoryStore, info: &DeviceInfo, detail: &str) {
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = ensure_device_entry(store, info, &timestamp);
+    let mut stats = entry.effective_kpi();
+    stats.tune_applied_count = stats.tune_applied_count.saturating_add(1);
+    stats.push_win(WinMilestone {
+        timestamp,
+        category: WinCategory::TuneUp,
+        device_name: info.friendly_title(),
+        headline: "Quick Tune-Up diterapkan".into(),
+        detail: detail.to_string(),
+        bytes_reclaimed: 0,
+    });
+    entry.optimization_stats = stats;
 }
 
 pub fn save_custom_preset(store: &mut HistoryStore, name: String, packages: Vec<String>) {
@@ -462,6 +736,11 @@ pub fn import_full_backup_zip_into(
                             existing.sessions.push(sess);
                         }
                     }
+                    if imp_dev.optimization_stats.total_reclaimed_bytes()
+                        > existing.optimization_stats.total_reclaimed_bytes()
+                    {
+                        existing.optimization_stats = imp_dev.optimization_stats;
+                    }
                 } else {
                     current_store.devices.insert(serial, imp_dev);
                 }
@@ -661,5 +940,81 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn optimization_kpi_tracks_all_wins_and_backfills_legacy_history() {
+        let mut store = HistoryStore::default();
+        let dev = sample_device();
+
+        // Simulate a legacy v1.5.2 history.json device (has DebloatSession, empty optimization_stats)
+        store.devices.insert(
+            dev.serial.clone(),
+            DeviceHistory {
+                serial: dev.serial.clone(),
+                brand: dev.brand.clone(),
+                model: dev.model.clone(),
+                device_codename: dev.device_codename.clone(),
+                os_display: dev.os_display.clone(),
+                android_version: dev.android_version.clone(),
+                first_seen: "2026-12-28 10:00:00".into(),
+                last_seen: "2026-12-28 10:00:00".into(),
+                initial_package_count: 180,
+                initial_packages_snapshot: vec![],
+                sessions: vec![DebloatSession {
+                    id: "sess_legacy".into(),
+                    timestamp: "2026-12-28 10:00:00".into(),
+                    preset_name: Some("HyperOS Safe Clean".into()),
+                    dry_run: false,
+                    results: vec![ActionResultRecord {
+                        package_name: "com.xiaomi.glgm".into(),
+                        label: "Game Center".into(),
+                        action: DebloatAction::UninstallUser0,
+                        success: true,
+                        raw_output: "Success".into(),
+                        is_system: true,
+                        restored: false,
+                        backup_apk_dir: Some("/tmp/bkp".into()),
+                        size_bytes: 250 * 1024 * 1024,
+                    }],
+                }],
+                optimization_stats: OptimizationStats::default(),
+            },
+        );
+
+        // Legacy backfill immediately sees the 250 MB bloatware win!
+        let legacy_kpi = store.device_kpi(&dev.serial);
+        assert!(legacy_kpi.has_any_win());
+        assert_eq!(legacy_kpi.bloat_packages_removed, 1);
+        assert_eq!(legacy_kpi.bloat_bytes_freed, 250 * 1024 * 1024);
+        assert_eq!(legacy_kpi.apk_backups_saved, 1);
+
+        // Now record cache, RAM (with before/after %), media, deep junk, ART boost & hibernate wins!
+        record_cache_win(&mut store, &dev, 1536 * 1024 * 1024);
+        record_memory_win(&mut store, &dev, 512 * 1024 * 1024, 86, 54);
+        record_media_win(&mut store, &dev, 12, 12, 600 * 1024 * 1024);
+        record_junk_win(&mut store, &dev, 7, 120 * 1024 * 1024);
+        record_art_boost_win(&mut store, &dev, 30, "Fast ART Boost");
+        record_hibernate_win(&mut store, &dev, 8);
+        record_tune_win(&mut store, &dev, "Animation 0.5x + AdGuard DNS");
+
+        let total = store.total_kpi();
+        assert_eq!(total.cache_bytes_freed, 1536 * 1024 * 1024);
+        assert_eq!(total.ram_bytes_freed, 512 * 1024 * 1024);
+        assert_eq!(total.best_ram_before_pct, Some(86));
+        assert_eq!(total.best_ram_after_pct, Some(54));
+        assert_eq!(total.bloat_bytes_freed, 250 * 1024 * 1024);
+        assert_eq!(total.files_and_junk_bytes(), 720 * 1024 * 1024);
+        assert_eq!(total.art_apps_boosted, 30);
+        assert_eq!(total.apps_hibernated, 8);
+        assert_eq!(total.tune_applied_count, 1);
+        assert_eq!(total.rank_tier().badge_id, "JUARA STORAGE");
+        assert!(total.recent_wins.len() >= 7);
+
+        let share = total.share_card_text("Xiaomi 13T", crate::i18n::Language::Id);
+        assert!(share.contains("Anda Menang Banyak!!"));
+        assert!(share.contains("RAM 86% -> 54%"));
+        assert!(share.contains("Cache dibuang"));
+        assert!(share.contains("Bloatware lenyap"));
     }
 }

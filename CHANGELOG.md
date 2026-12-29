@@ -2,6 +2,25 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.6.0] - 2026-12-29
+
+### Added
+- **"Anda Menang Banyak!!" Victory KPI Suite (`src/ui/kpi_view.rs`, `src/models.rs`, `src/history.rs`)**:
+  - **Persistent Optimization Win Ledger**: Permanently tracks every real (non-dry-run) optimization win in `history.json` — **Cache cleared**, **Junk Memory (RAM) freed + Before → After %**, **Bloatware removed + APK backups**, **Media & Deep Junk cleaned**, **ART App Booster**, **App Hibernate**, and **Quick Tune-Up** — with automatic backfill of existing debloat history for upgrading users.
+  - **Top Bar Trophy KPI Pill (`+X.XX GB`)**: 1-click access to the Victory KPI Dashboard from any tab.
+  - **Studio Victory Banner** on `Device` and `History` tabs: Compact 1-row 4-KPI banner (*Total Diselamatkan*, *Cache Dibuang*, *Memory Sampah*, *Bloatware Lenyap*), dynamic optimizer rank tiers (*Speed Booster* → *Pemburu Bloatware* → *Turbo Cleaner* → *Juara Storage* → *Grandmaster Optimizer*), and tangible photo/video equivalents (plus a *"Potensi Menang Banyak"* invite banner for first-time devices).
+  - **Full Interactive Victory KPI Modal**: Device vs All-Devices switcher, custom-painted color-coded **Stacked Reclaim Breakdown Bar**, 2×3 detailed KPI cards with personal records, **Recent Wins Timeline**, and 1-click **Copy Victory Card (Share)**.
+  - **Upgraded Debloat Completion Modal**: Celebratory *"Anda Menang Banyak!! Debloat Selesai"* header with a direct **Lihat Total KPI →** button.
+
+### Fixed
+- **Android 7–8 / ColorOS 5.2.1 Soft-Freeze Compatibility (`src/adb.rs`, Metri Issue `#8`)**:
+  - Added legacy Android 7–8 (SDK 24–27) Soft-Freeze fallbacks without `--user 0` (`cmd appops set <pkg> RUN_IN_BACKGROUND/WAKE_LOCK ignore`, `pm clear <pkg>`, `am set-inactive <pkg> true`) and symmetrical `lift_soft_freeze()` restoration for OEM-locked packages like `com.nearme.gamecenter` on OPPO CPH1909 (ColorOS V5.2.1 / Android 8.1).
+- **Wireless ADB Routine Network Refusal Hygiene (`src/app.rs`, Metri Issue `#12`)**:
+  - Routine LAN/port Wireless ADB connection failures (`connection refused (10061)`, `timed out`, `unreachable`) are now logged as informational diagnostics instead of false-alarm warning issues and display a clearer Indonesian/English Wireless Debugging reconnect tip.
+
+### Improved
+- **Live RAM Before → After % Telemetry (`src/app.rs`)**: Memory Cleaner now reports `ram_before_pct` and `ram_after_pct` alongside freed RAM to power Before vs After performance tracking.
+
 ## [1.5.2] - 2026-12-29
 
 ### Fixed

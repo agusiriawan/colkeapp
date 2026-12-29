@@ -143,6 +143,38 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.6.0",
+        date: "2026-12-29",
+        headline_id: "Dashboard KPI 'Anda Menang Banyak!!' (Cache, RAM, Bloatware & Share) + Fix ColorOS 5.2 / Android 8",
+        headline_en: "'You Won Big!!' Victory KPI Dashboard (Cache, RAM, Bloatware & Share) + Android 8 / ColorOS 5.2 Fix",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Dashboard KPI **'Anda Menang Banyak!!'** lengkap: Banner Kemenangan 4-kartu di tab Device & History, pil Trofi KPI (`+X.XX GB`) di top bar, Modal KPI interaktif dengan grafik bar proporsi (Cache, Bloatware, RAM, Media/Junk), peringkat (*Turbo Cleaner* hingga *Grandmaster Optimizer*), padanan nyata foto/video, riwayat kemenangan terbaru, dan 1-klik **Salin Kartu Kemenangan (Share)**.",
+                text_en: "Full **'You Won Big!!' Victory KPI Dashboard**: 4-card Victory Banner on Device & History tabs, top bar Trophy pill (`+X.XX GB`), interactive KPI modal with color-coded reclaim breakdown bar (Cache, Bloatware, RAM, Media/Junk), optimizer ranks, photo/video equivalence, recent wins timeline, and 1-click **Copy Victory Card (Share)**.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Pencatatan kemenangan permanen di `history.json` untuk semua optimasi (Debloat, Cache Cleaner, Memory Cleaner + RAM Before->After %, Media Cleaner, Deep Junk, ART Booster, App Hibernate & Quick Tune-Up) serta *backfill* otomatis bagi pengguna yang upgrade dari versi lama.",
+                text_en: "Persistent optimization win ledger in `history.json` across Debloat, Cache Cleaner, Memory Cleaner (+ RAM Before->After %), Media Cleaner, Deep Junk, ART Booster, App Hibernate, and Quick Tune-Up, with automatic backfill for existing users.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Perbaikan fallback Soft-Freeze untuk **Android 7–8 / ColorOS 5.2.1** (seperti `com.nearme.gamecenter` di OPPO CPH1909) menggunakan sintaks `appops` tanpa `--user 0`, `pm clear <pkg>`, dan `am set-inactive` lengkap dengan 1-Click Restore.",
+                text_en: "Added Android 7–8 / ColorOS 5.2.1 Soft-Freeze fallback (`cmd appops set <pkg>` without `--user 0`, `pm clear <pkg>`, `am set-inactive`) with full 1-Click Restore support.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Security,
+                text_id: "Pesan panduan koneksi ulang Wi-Fi ADB yang lebih jelas saat port ditolak (`10061`) atau timeout, plus pengiriman metrik `ram_before_pct` & `ram_after_pct` untuk analisis performa Before vs After.",
+                text_en: "Clearer Wi-Fi ADB reconnect guidance on refused/timed-out ports plus `ram_before_pct` & `ram_after_pct` reporting for Before vs After performance analytics.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.5.2",
         date: "2026-12-29",
         headline_id: "Support ColorOS 17 / Android 17 Fallback, Fix MIUI 12.5 Stub & Auto-Stop saat Kabel Putus",

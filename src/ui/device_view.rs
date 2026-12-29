@@ -3,7 +3,7 @@ use crate::i18n::{Language, tr};
 use crate::models::{AdbConnectionState, CheckLevel, SafetyTier, format_bytes};
 use crate::ui::{
     DeckCardSpec, ThemeColors, ToolIconKind, badge, card_frame, check_colors, compat_colors,
-    deck_card, primary_button, section_kicker, subtle_card_frame, tool_icon,
+    deck_card, kpi_view, primary_button, section_kicker, subtle_card_frame, tool_icon,
 };
 use egui::{
     Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, ProgressBar, RichText, ScrollArea,
@@ -92,6 +92,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 });
 
                 ui.add_space(12.0);
+                kpi_view::render_victory_banner(app, ui, true);
+
                 let active_pkg_count = app.packages.iter().filter(|p| p.is_installed_u0).count();
                 let game_pkgs: Vec<_> = app
                     .packages
@@ -598,6 +600,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(12.0);
+
+                // Even in Standby, show returning user's cumulative "Anda Menang Banyak!!" Victory Banner!
+                kpi_view::render_victory_banner(app, ui, false);
 
                 ui.horizontal(|ui| {
                     ui.label(

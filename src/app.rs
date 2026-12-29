@@ -1,13 +1,15 @@
 use crate::adb::{AdbClient, open_file_default, reveal_in_file_manager};
 use crate::history::{
-    export_full_backup_zip, import_full_backup_zip, load_history, load_settings, record_session,
-    save_custom_preset, save_history, save_settings, upsert_device_snapshot,
+    export_full_backup_zip, import_full_backup_zip, load_history, load_settings,
+    record_art_boost_win, record_cache_win, record_hibernate_win, record_junk_win,
+    record_media_win, record_memory_win, record_session, record_tune_win, save_custom_preset,
+    save_history, save_settings, upsert_device_snapshot,
 };
 use crate::i18n::{Language, tr};
 use crate::models::{
     ActionResultRecord, AdbDeviceSummary, AppSettings, ArtBoostSummary, CacheScanReport,
     CompletionSummary, DebloatAction, DeviceInfo, DeviceTuneState, HibernateAppEntry, HistoryStore,
-    JunkScanReport, KnownPackageMeta, MediaCleanResult, MediaFileEntry, MemoryScanReport,
+    JunkScanReport, KnownPackageMeta, KpiScope, MediaCleanResult, MediaFileEntry, MemoryScanReport,
     PackageEntry, Preset, RamInfo, ThermalHealthReport, UpdateCheckInfo, format_bytes,
 };
 use crate::network::{
@@ -23,7 +25,7 @@ use crate::telemetry::{
 };
 use crate::ui::{
     ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, device_view,
-    history_view, kpi_card, packages_view, paint_mini_icon, phone_stage, presets_view,
+    history_view, kpi_card, kpi_view, packages_view, paint_mini_icon, phone_stage, presets_view,
     primary_button, status_dot, tool_icon, tools_view, wizard_bar,
 };
 use chrono::Local;
@@ -613,6 +615,8 @@ pub struct ColkeApp {
 
     pub pending_modal: Option<PendingActionModal>,
     pub completion_summary: Option<CompletionSummary>,
+    pub show_kpi_modal: bool,
+    pub kpi_scope: KpiScope,
     pub toast: Option<(String, Color32)>,
     pub show_console: bool,
     pub logs: Vec<String>,
@@ -738,6 +742,8 @@ impl ColkeApp {
             reported_telemetry_keys: HashSet::new(),
             pending_modal: None,
             completion_summary: None,
+            show_kpi_modal: false,
+            kpi_scope: KpiScope::ActiveDevice,
             toast: None,
             show_console: false,
             logs: Vec::new(),
@@ -2036,9 +2042,10 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Wireless ADB error: {e}"));
+                            let expected_net = is_expected_wireless_network_error(&e);
                             self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "fail",
-                                severity: "warning",
+                                event_type: if expected_net { "diagnostic" } else { "fail" },
+                                severity: if expected_net { "info" } else { "warning" },
                                 category: "wireless_adb",
                                 error_code: "WIRELESS_ADB_FAILED".into(),
                                 title: "Wireless ADB pair/connect failed".into(),
@@ -2048,7 +2055,19 @@ impl ColkeApp {
                                 tags: vec!["wireless-adb".into(), "adb".into()],
                                 payload: None,
                             });
-                            self.toast = Some((e, c.red));
+                            let toast_msg = if expected_net {
+                                format!(
+                                    "{} ({e})",
+                                    tr(
+                                        self.settings.language,
+                                        "Koneksi Wi-Fi ADB ditolak — pastikan Wireless Debugging di HP aktif & IP:Port sesuai layar HP",
+                                        "Wi-Fi ADB connection refused — make sure Wireless Debugging is ON and IP:Port matches your phone"
+                                    )
+                                )
+                            } else {
+                                e
+                            };
+                            self.toast = Some((toast_msg, c.amber));
                         }
                     }
                 }
@@ -2534,6 +2553,10 @@ impl ColkeApp {
                         c.green,
                     ));
                     if !dry_run {
+                        if let Some(info) = self.active_device_info.clone() {
+                            record_cache_win(&mut self.history, &info, freed_bytes);
+                            let _ = save_history(&self.history);
+                        }
                         self.emit_telemetry(TelemetryReportBuilder {
                             event_type: "feature",
                             severity: "info",
@@ -2606,6 +2629,19 @@ impl ColkeApp {
                     };
                     self.toast = Some((toast_msg, c.green));
                     if !dry_run {
+                        let freed_ram_bytes = delta_kb.max(0) as u64 * 1024;
+                        let before_pct = before.used_percent();
+                        let after_pct = after.used_percent();
+                        if let Some(info) = self.active_device_info.clone() {
+                            record_memory_win(
+                                &mut self.history,
+                                &info,
+                                freed_ram_bytes,
+                                before_pct,
+                                after_pct,
+                            );
+                            let _ = save_history(&self.history);
+                        }
                         self.emit_telemetry(TelemetryReportBuilder {
                             event_type: "feature",
                             severity: "info",
@@ -2622,6 +2658,8 @@ impl ColkeApp {
                             payload: Some(json!({
                                 "feature": "memory_cleaner",
                                 "freed_ram_mb": delta_kb.max(0) / 1024,
+                                "ram_before_pct": before_pct,
+                                "ram_after_pct": after_pct,
                             })),
                         });
                         self.selected_memory_pkgs.clear();
@@ -2698,6 +2736,16 @@ impl ColkeApp {
                             let dry = summary.dry_run;
                             let del_cnt = summary.deleted_count;
                             if !dry {
+                                if let Some(info) = self.active_device_info.clone() {
+                                    record_media_win(
+                                        &mut self.history,
+                                        &info,
+                                        del_cnt,
+                                        summary.backed_up_count,
+                                        summary.bytes_reclaimed,
+                                    );
+                                    let _ = save_history(&self.history);
+                                }
                                 self.emit_telemetry(TelemetryReportBuilder {
                                     event_type: "feature",
                                     severity: "info",
@@ -2843,6 +2891,10 @@ impl ColkeApp {
                     self.busy_message = None;
                     match res {
                         Ok(msg) => {
+                            if let Some(info) = self.active_device_info.clone() {
+                                record_tune_win(&mut self.history, &info, &msg);
+                                let _ = save_history(&self.history);
+                            }
                             self.log(format!("Quick Tune-Up: {msg}"));
                             self.toast = Some((msg, c.green));
                             self.trigger_scan_tune_state();
@@ -2865,6 +2917,17 @@ impl ColkeApp {
                             let msg = format!("{}: {}", sum.mode_label, sum.detail);
                             self.log(msg.clone());
                             if !sum.dry_run {
+                                if sum.succeeded > 0
+                                    && let Some(info) = self.active_device_info.clone()
+                                {
+                                    record_art_boost_win(
+                                        &mut self.history,
+                                        &info,
+                                        sum.succeeded,
+                                        &sum.mode_label,
+                                    );
+                                    let _ = save_history(&self.history);
+                                }
                                 self.emit_telemetry(TelemetryReportBuilder {
                                     event_type: "feature",
                                     severity: "info",
@@ -2931,6 +2994,13 @@ impl ColkeApp {
                     self.log(msg.clone());
                     self.toast = Some((msg, c.green));
                     if !dry_run {
+                        if restrict
+                            && count > 0
+                            && let Some(info) = self.active_device_info.clone()
+                        {
+                            record_hibernate_win(&mut self.history, &info, count);
+                            let _ = save_history(&self.history);
+                        }
                         self.selected_hibernate_pkgs.clear();
                         self.trigger_scan_hibernate();
                     }
@@ -2980,6 +3050,10 @@ impl ColkeApp {
                     self.log(msg.clone());
                     self.toast = Some((msg, c.green));
                     if !dry_run && cleaned > 0 {
+                        if let Some(info) = self.active_device_info.clone() {
+                            record_junk_win(&mut self.history, &info, cleaned, freed_bytes);
+                            let _ = save_history(&self.history);
+                        }
                         self.selected_junk_paths.clear();
                         self.trigger_scan_deep_junk();
                     }
@@ -3419,7 +3493,7 @@ impl ColkeApp {
         }
     }
 
-    fn render_backdrop(&self, ctx: &egui::Context, id: egui::Id) {
+    pub(crate) fn render_backdrop(&self, ctx: &egui::Context, id: egui::Id) {
         let screen_rect = ctx.content_rect();
         egui::Area::new(id)
             .order(egui::Order::Middle)
@@ -3761,132 +3835,145 @@ impl ColkeApp {
 
         let mut close = false;
         let mut go_history = false;
+        let mut open_kpi = false;
         let mut copied = false;
 
-        egui::Window::new(tr(lang, "Ringkasan Debloat Selesai", "Debloat Complete"))
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(500.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    brand_emblem(ui, &c, 30.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&summary.device_title).size(16.0).strong());
-                        ui.label(
-                            RichText::new(format!(
-                                "{} • {}",
-                                summary.os_display, summary.preset_name
-                            ))
+        egui::Window::new(if !summary.dry_run && summary.succeeded > 0 {
+            tr(
+                lang,
+                "Anda Menang Banyak!! Debloat Selesai",
+                "You Won Big!! Debloat Complete",
+            )
+        } else {
+            tr(lang, "Ringkasan Debloat Selesai", "Debloat Complete")
+        })
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                brand_emblem(ui, &c, 30.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&summary.device_title).size(16.0).strong());
+                    ui.label(
+                        RichText::new(format!("{} • {}", summary.os_display, summary.preset_name))
                             .size(11.5)
                             .color(c.muted),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if summary.dry_run {
-                            badge(ui, "DRY RUN", c.accent, c.blue_bg);
-                        } else if summary.failed == 0 {
-                            badge(ui, "100% SUKSES", c.green, c.green_bg);
-                        } else {
-                            badge(ui, &format!("{} FAIL", summary.failed), c.amber, c.amber_bg);
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-                let freed_text = if summary.bytes_freed > 0 {
-                    format!("~{}", format_bytes(summary.bytes_freed))
-                } else {
-                    "—".to_string()
-                };
-                ui.columns(4, |cols| {
-                    kpi_card(
-                        &mut cols[0],
-                        &c,
-                        tr(lang, "BERHASIL", "SUCCEEDED"),
-                        &format!("{}/{}", summary.succeeded, summary.total),
-                        tr(lang, "Paket diproses", "Packages processed"),
-                        c.green,
-                    );
-                    kpi_card(
-                        &mut cols[1],
-                        &c,
-                        tr(lang, "ESTIMASI RUANG", "EST. SPACE"),
-                        &freed_text,
-                        tr(
-                            lang,
-                            "Ukuran paket dibersihkan",
-                            "Cleaned package footprint",
-                        ),
-                        c.amber,
-                    );
-                    kpi_card(
-                        &mut cols[2],
-                        &c,
-                        "BACKUP APK",
-                        &format!("{}", summary.backed_up_apks),
-                        tr(lang, "Siap 1-click restore", "1-click restorable"),
-                        c.accent,
-                    );
-                    kpi_card(
-                        &mut cols[3],
-                        &c,
-                        tr(lang, "DURASI", "DURATION"),
-                        &format!("{:.1}s", summary.duration_ms as f64 / 1000.0),
-                        tr(lang, "Tersimpan di History", "Saved to History"),
-                        c.blue,
                     );
                 });
-
-                if !summary.packages.is_empty() {
-                    ui.add_space(8.0);
-                    Frame::new()
-                        .fill(c.bg_card_alt)
-                        .stroke(Stroke::new(1.0, c.border))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(8))
-                        .show(ui, |ui| {
-                            ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                                for p in &summary.packages {
-                                    ui.label(
-                                        RichText::new(format!("✓  {p}"))
-                                            .size(11.5)
-                                            .color(c.text_secondary),
-                                    );
-                                }
-                            });
-                        });
-                }
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(tr(lang, "Copy Ringkasan (Share)", "Copy Summary (Share)"))
-                        .clicked()
-                    {
-                        ctx.copy_text(summary.share_text(lang));
-                        copied = true;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if summary.dry_run {
+                        badge(ui, "DRY RUN", c.accent, c.blue_bg);
+                    } else if summary.failed == 0 {
+                        badge(ui, "100% SUKSES", c.green, c.green_bg);
+                    } else {
+                        badge(ui, &format!("{} FAIL", summary.failed), c.amber, c.amber_bg);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(
-                            ui,
-                            &c,
-                            tr(lang, "Lihat History →", "View History →"),
-                            true,
-                            c.accent_btn,
-                        )
-                        .clicked()
-                        {
-                            go_history = true;
-                            close = true;
-                        }
-                        if ui.button(tr(lang, "Tutup", "Close")).clicked() {
-                            close = true;
-                        }
-                    });
                 });
             });
+
+            ui.add_space(10.0);
+            let freed_text = if summary.bytes_freed > 0 {
+                format!("~{}", format_bytes(summary.bytes_freed))
+            } else {
+                "—".to_string()
+            };
+            ui.columns(4, |cols| {
+                kpi_card(
+                    &mut cols[0],
+                    &c,
+                    tr(lang, "BERHASIL", "SUCCEEDED"),
+                    &format!("{}/{}", summary.succeeded, summary.total),
+                    tr(lang, "Paket diproses", "Packages processed"),
+                    c.green,
+                );
+                kpi_card(
+                    &mut cols[1],
+                    &c,
+                    tr(lang, "ESTIMASI RUANG", "EST. SPACE"),
+                    &freed_text,
+                    tr(
+                        lang,
+                        "Ukuran paket dibersihkan",
+                        "Cleaned package footprint",
+                    ),
+                    c.amber,
+                );
+                kpi_card(
+                    &mut cols[2],
+                    &c,
+                    "BACKUP APK",
+                    &format!("{}", summary.backed_up_apks),
+                    tr(lang, "Siap 1-click restore", "1-click restorable"),
+                    c.accent,
+                );
+                kpi_card(
+                    &mut cols[3],
+                    &c,
+                    tr(lang, "DURASI", "DURATION"),
+                    &format!("{:.1}s", summary.duration_ms as f64 / 1000.0),
+                    tr(lang, "Tersimpan di History", "Saved to History"),
+                    c.blue,
+                );
+            });
+
+            if !summary.packages.is_empty() {
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                            for p in &summary.packages {
+                                ui.label(
+                                    RichText::new(format!("✓  {p}"))
+                                        .size(11.5)
+                                        .color(c.text_secondary),
+                                );
+                            }
+                        });
+                    });
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(tr(lang, "Copy Ringkasan (Share)", "Copy Summary (Share)"))
+                    .clicked()
+                {
+                    ctx.copy_text(summary.share_text(lang));
+                    copied = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary_button(
+                        ui,
+                        &c,
+                        tr(lang, "Lihat Total KPI ->", "View Total KPI ->"),
+                        true,
+                        c.green,
+                    )
+                    .clicked()
+                    {
+                        open_kpi = true;
+                        close = true;
+                    }
+                    if ui
+                        .button(tr(lang, "Lihat History ->", "View History ->"))
+                        .clicked()
+                    {
+                        go_history = true;
+                        close = true;
+                    }
+                    if ui.button(tr(lang, "Tutup", "Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
 
         if copied {
             self.toast = Some((
@@ -3898,6 +3985,10 @@ impl ColkeApp {
                 .into(),
                 c.green,
             ));
+        }
+        if open_kpi {
+            self.kpi_scope = KpiScope::ActiveDevice;
+            self.show_kpi_modal = true;
         }
         if go_history {
             self.active_tab = ActiveTab::History;
@@ -4315,6 +4406,7 @@ impl ColkeApp {
         self.pending_modal.is_some()
             || self.pending_media_modal.is_some()
             || self.completion_summary.is_some()
+            || self.show_kpi_modal
             || self.show_wireless_modal
             || self.show_usb_guide_modal
             || self.show_bug_report_modal
@@ -4831,6 +4923,9 @@ impl eframe::App for ColkeApp {
                         self.show_console = !self.show_console;
                     }
 
+                    ui.add_space(4.0);
+                    kpi_view::render_top_kpi_pill(self, ui);
+
                     // Right compact utility icon-label actions (matching reference toolbar)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -5296,6 +5391,7 @@ impl eframe::App for ColkeApp {
         self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
         self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
         self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
+        kpi_view::render_kpi_modal(self, ui.ctx(), scope.with("modal_kpi_bg"));
         self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
     }
 }
@@ -5456,6 +5552,24 @@ fn bottom_toggle_chip(
     resp.clicked()
 }
 
+/// Classifies routine user/LAN Wireless ADB errors (wrong port, Wireless Debugging toggled off,
+/// device unreachable on LAN) so Metri logs them as informational diagnostics instead of opening
+/// false-alarm bug issues.
+fn is_expected_wireless_network_error(err: &str) -> bool {
+    let low = err.to_lowercase();
+    low.contains("actively refused")
+        || low.contains("connection refused")
+        || low.contains("(10061)")
+        || low.contains("(10060)")
+        || low.contains("timed out")
+        || low.contains("no route to host")
+        || low.contains("network is unreachable")
+        || low.contains("host is down")
+        || low.contains("failed to connect to")
+        || low.contains("cannot connect to")
+        || low.contains("failed to pair")
+}
+
 /// Decides whether a silent background GitHub release check should automatically open
 /// the foreground "Update Available" modal dialog (at most once per release tag per session,
 /// and never for a tag the user explicitly skipped with "Abaikan Versi Ini").
@@ -5502,5 +5616,18 @@ mod tests {
         ));
         // Already up to date -> never pop up
         assert!(!should_auto_popup_update_modal(false, "v1.5.2", None, None));
+    }
+
+    #[test]
+    fn wireless_adb_refused_and_timeout_classified_as_expected_network_diagnostic() {
+        assert!(is_expected_wireless_network_error(
+            "cannot connect to 192.168.1.12:38123: No connection could be made because the target machine actively refused it. (10061)"
+        ));
+        assert!(is_expected_wireless_network_error(
+            "failed to connect to '10.0.0.5:41234': Connection timed out"
+        ));
+        assert!(!is_expected_wireless_network_error(
+            "adb binary panic: unexpected segfault"
+        ));
     }
 }

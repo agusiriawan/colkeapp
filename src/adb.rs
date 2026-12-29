@@ -955,8 +955,9 @@ impl AdbClient {
         out.lines().any(|line| line.trim() == needle)
     }
 
-    /// Lifts any Soft-Freeze restrictions (`pm unsuspend`, `appops default`, `standby-bucket active`)
-    /// so 1-Click Restore works seamlessly for OEM-locked packages that were soft-frozen.
+    /// Lifts any Soft-Freeze restrictions (`pm unsuspend`, `appops default`, `standby-bucket active`,
+    /// and Android 7/8 `am set-inactive false` / legacy `appops` syntax) so 1-Click Restore works
+    /// seamlessly for OEM-locked packages that were soft-frozen across Android 7–17.
     fn lift_soft_freeze(&self, serial: &str, pkg: &str) -> bool {
         let unsuspended =
             shell_cmd_succeeded(&self.shell(serial, &["pm", "unsuspend", "--user", "0", pkg]));
@@ -972,6 +973,9 @@ impl AdbClient {
                 "RUN_IN_BACKGROUND",
                 "default",
             ],
+        )) || shell_cmd_succeeded(&self.shell(
+            serial,
+            &["cmd", "appops", "set", pkg, "RUN_IN_BACKGROUND", "default"],
         ));
         let bg_any = shell_cmd_succeeded(&self.shell(
             serial,
@@ -999,8 +1003,13 @@ impl AdbClient {
                 "default",
             ],
         );
+        let _ = self.shell(
+            serial,
+            &["cmd", "appops", "set", pkg, "WAKE_LOCK", "default"],
+        );
         let bucket =
-            shell_cmd_succeeded(&self.shell(serial, &["am", "set-standby-bucket", pkg, "active"]));
+            shell_cmd_succeeded(&self.shell(serial, &["am", "set-standby-bucket", pkg, "active"]))
+                || shell_cmd_succeeded(&self.shell(serial, &["am", "set-inactive", pkg, "false"]));
         bg_any || bg_std || unsuspended || bucket
     }
 
@@ -1142,6 +1151,8 @@ impl AdbClient {
                 "ignore",
             ],
         ));
+        // Android 7–8 (e.g. ColorOS 5.2.1 on OPPO CPH1909, SDK 27) predates `--user 0` on
+        // `cmd appops set` and `RUN_ANY_IN_BACKGROUND`; retry legacy `cmd appops set <pkg> ...`.
         let bg_std = shell_cmd_succeeded(&self.shell(
             serial,
             &[
@@ -1154,9 +1165,19 @@ impl AdbClient {
                 "RUN_IN_BACKGROUND",
                 "ignore",
             ],
+        )) || shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                &entry.package_name,
+                "RUN_IN_BACKGROUND",
+                "ignore",
+            ],
         ));
         let bg_restricted = bg_any || bg_std;
-        let _ = self.shell(
+        if !shell_cmd_succeeded(&self.shell(
             serial,
             &[
                 "cmd",
@@ -1168,7 +1189,19 @@ impl AdbClient {
                 "WAKE_LOCK",
                 "ignore",
             ],
-        );
+        )) {
+            let _ = self.shell(
+                serial,
+                &[
+                    "cmd",
+                    "appops",
+                    "set",
+                    &entry.package_name,
+                    "WAKE_LOCK",
+                    "ignore",
+                ],
+            );
+        }
         let (bucket_ok, bucket_label) = if shell_cmd_succeeded(&self.shell(
             serial,
             &[
@@ -1185,12 +1218,20 @@ impl AdbClient {
         )) {
             // Android 10 (SDK 29) predates the `restricted` bucket; `rare` is the strictest tier.
             (true, "standby rare")
+        } else if shell_cmd_succeeded(
+            &self.shell(serial, &["am", "set-inactive", &entry.package_name, "true"]),
+        ) {
+            // Android 6–8 (SDK 23–27) predates `set-standby-bucket`; `am set-inactive` puts the app in App Standby.
+            (true, "app standby inactive")
         } else {
             (false, "")
         };
         let cleared = self
             .shell(serial, &["pm", "clear", "--user", "0", &entry.package_name])
-            .is_ok_and(|o| o.to_lowercase().contains("success"));
+            .is_ok_and(|o| o.to_lowercase().contains("success"))
+            || self
+                .shell(serial, &["pm", "clear", &entry.package_name])
+                .is_ok_and(|o| o.to_lowercase().contains("success"));
         let suspended = self
             .shell(
                 serial,

@@ -484,6 +484,385 @@ pub struct DebloatSession {
     pub results: Vec<ActionResultRecord>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WinCategory {
+    Debloat,
+    Cache,
+    Memory,
+    Media,
+    Junk,
+    ArtBoost,
+    Hibernate,
+    TuneUp,
+}
+
+impl WinCategory {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Debloat => tr(lang, "Bloatware Lenyap", "Bloatware Removed"),
+            Self::Cache => tr(lang, "Cache Dibuang", "Cache Cleared"),
+            Self::Memory => tr(lang, "Memory Sampah", "Memory Freed"),
+            Self::Media => tr(lang, "Media Besar", "Large Media"),
+            Self::Junk => tr(lang, "Deep Junk", "Deep Junk"),
+            Self::ArtBoost => "ART App Booster",
+            Self::Hibernate => "App Hibernate",
+            Self::TuneUp => "Quick Tune-Up",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WinMilestone {
+    pub timestamp: String,
+    pub category: WinCategory,
+    pub device_name: String,
+    pub headline: String,
+    pub detail: String,
+    #[serde(default)]
+    pub bytes_reclaimed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KpiScope {
+    ActiveDevice,
+    AllDevices,
+}
+
+#[derive(Debug, Clone)]
+pub struct KpiRankTier {
+    pub badge_id: &'static str,
+    pub badge_en: &'static str,
+    pub title_id: &'static str,
+    pub title_en: &'static str,
+    pub progress: f32,
+}
+
+impl KpiRankTier {
+    pub fn badge(&self, lang: Language) -> &'static str {
+        tr(lang, self.badge_id, self.badge_en)
+    }
+
+    pub fn title(&self, lang: Language) -> &'static str {
+        tr(lang, self.title_id, self.title_en)
+    }
+}
+
+/// Persistent cumulative optimization victories for a device or across all devices.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OptimizationStats {
+    pub cache_bytes_freed: u64,
+    pub cache_sessions: u32,
+    pub best_cache_bytes: u64,
+
+    pub ram_bytes_freed: u64,
+    pub memory_sessions: u32,
+    pub best_ram_bytes: u64,
+    pub best_ram_before_pct: Option<u8>,
+    pub best_ram_after_pct: Option<u8>,
+
+    pub bloat_bytes_freed: u64,
+    pub bloat_packages_removed: u32,
+    pub debloat_sessions: u32,
+    pub apk_backups_saved: u32,
+
+    pub media_bytes_freed: u64,
+    pub media_files_deleted: u32,
+    pub media_files_backed_up: u32,
+
+    pub junk_bytes_freed: u64,
+    pub junk_items_cleaned: u32,
+
+    pub art_apps_boosted: u32,
+    pub art_sessions: u32,
+
+    pub apps_hibernated: u32,
+    pub tune_applied_count: u32,
+
+    pub last_win_timestamp: String,
+    pub recent_wins: Vec<WinMilestone>,
+}
+
+impl OptimizationStats {
+    pub fn files_and_junk_bytes(&self) -> u64 {
+        self.media_bytes_freed.saturating_add(self.junk_bytes_freed)
+    }
+
+    pub fn files_and_junk_count(&self) -> u32 {
+        self.media_files_deleted
+            .saturating_add(self.junk_items_cleaned)
+    }
+
+    pub fn total_storage_bytes(&self) -> u64 {
+        self.cache_bytes_freed
+            .saturating_add(self.bloat_bytes_freed)
+            .saturating_add(self.media_bytes_freed)
+            .saturating_add(self.junk_bytes_freed)
+    }
+
+    /// Combined storage reclaimed + RAM freed so users feel the full scale of their win.
+    pub fn total_reclaimed_bytes(&self) -> u64 {
+        self.total_storage_bytes()
+            .saturating_add(self.ram_bytes_freed)
+    }
+
+    pub fn total_sessions(&self) -> u32 {
+        self.cache_sessions
+            .saturating_add(self.memory_sessions)
+            .saturating_add(self.debloat_sessions)
+            .saturating_add(self.art_sessions)
+            .saturating_add(if self.media_files_deleted > 0 { 1 } else { 0 })
+            .saturating_add(if self.junk_items_cleaned > 0 { 1 } else { 0 })
+            .saturating_add(if self.apps_hibernated > 0 { 1 } else { 0 })
+            .saturating_add(self.tune_applied_count)
+    }
+
+    pub fn has_any_win(&self) -> bool {
+        self.total_reclaimed_bytes() > 0
+            || self.bloat_packages_removed > 0
+            || self.art_apps_boosted > 0
+            || self.apps_hibernated > 0
+            || self.media_files_deleted > 0
+            || self.junk_items_cleaned > 0
+            || self.tune_applied_count > 0
+    }
+
+    pub fn rank_tier(&self) -> KpiRankTier {
+        const MB: u64 = 1024 * 1024;
+        const GB: u64 = 1024 * MB;
+        let total = self.total_reclaimed_bytes();
+        let pkgs = self.bloat_packages_removed;
+        let boost = self.art_apps_boosted + self.apps_hibernated;
+
+        if total >= 5 * GB || pkgs >= 40 {
+            KpiRankTier {
+                badge_id: "GRANDMASTER OPTIMIZER",
+                badge_en: "GRANDMASTER OPTIMIZER",
+                title_id: "Anda Menang Banyak!! HP Serasa Baru Lagi!",
+                title_en: "Massive Win!! Your Phone Feels Brand New!",
+                progress: 1.0,
+            }
+        } else if total >= 2 * GB || pkgs >= 20 {
+            KpiRankTier {
+                badge_id: "JUARA STORAGE",
+                badge_en: "STORAGE CHAMPION",
+                title_id: "Anda Menang Banyak!! Storage & RAM Super Lega!",
+                title_en: "Big Win!! Super Spacious Storage & RAM!",
+                progress: 0.82,
+            }
+        } else if total >= 500 * MB || pkgs >= 10 || boost >= 25 {
+            KpiRankTier {
+                badge_id: "TURBO CLEANER",
+                badge_en: "TURBO CLEANER",
+                title_id: "Anda Menang Banyak!! Performa Makin Ngebut!",
+                title_en: "Big Win!! Smooth & Snappy Performance!",
+                progress: 0.62,
+            }
+        } else if total >= 100 * MB || pkgs >= 3 || boost >= 5 {
+            KpiRankTier {
+                badge_id: "PEMBURU BLOATWARE",
+                badge_en: "BLOATWARE HUNTER",
+                title_id: "Anda Menang Banyak!! Sampah Sistem Mulai Lenyap!",
+                title_en: "Nice Win!! System Bloat Is Clearing Out!",
+                progress: 0.40,
+            }
+        } else if self.has_any_win() {
+            KpiRankTier {
+                badge_id: "SPEED BOOSTER",
+                badge_en: "SPEED BOOSTER",
+                title_id: "Awal Mantap!! Lanjutkan Optimasi HP Anda!",
+                title_en: "Great Start!! Keep Optimizing Your Device!",
+                progress: 0.22,
+            }
+        } else {
+            KpiRankTier {
+                badge_id: "SIAP OPTIMASI",
+                badge_en: "READY TO OPTIMIZE",
+                title_id: "Siap Menang Banyak Hari Ini?",
+                title_en: "Ready for a Big Performance Win Today?",
+                progress: 0.0,
+            }
+        }
+    }
+
+    /// Translates reclaimed storage into a tangible everyday comparison (HD photos & 1080p video).
+    pub fn real_world_equivalent(&self, lang: Language) -> String {
+        const PHOTO_BYTES: u64 = 4 * 1024 * 1024;
+        const VIDEO_MIN_BYTES: u64 = 70 * 1024 * 1024;
+        let bytes = self.total_reclaimed_bytes();
+        let photos = bytes / PHOTO_BYTES;
+        let video_mins = bytes / VIDEO_MIN_BYTES;
+
+        if video_mins >= 2 {
+            match lang {
+                Language::Id => format!(
+                    "Setara ~{photos} foto HD atau ~{video_mins} menit video 1080p berhasil diselamatkan!"
+                ),
+                Language::En => format!(
+                    "Equivalent to ~{photos} HD photos or ~{video_mins} min of 1080p video reclaimed!"
+                ),
+            }
+        } else if photos >= 2 {
+            match lang {
+                Language::Id => format!("Setara ruang ~{photos} foto HD lebih lega di HP Anda!"),
+                Language::En => {
+                    format!("Equivalent to ~{photos} extra HD photos of breathing room!")
+                }
+            }
+        } else if self.bloat_packages_removed > 0 || self.art_apps_boosted > 0 {
+            tr(
+                lang,
+                "HP makin enteng, bebas aplikasi pengganggu & lebih hemat baterai!",
+                "Lighter system, fewer background distractions & snappier responsiveness!",
+            )
+            .to_string()
+        } else {
+            tr(
+                lang,
+                "Mulai bersihkan cache, RAM, atau bloatware untuk melihat rekor kemenangan Anda.",
+                "Clean cache, RAM, or bloatware to start tracking your optimization wins.",
+            )
+            .to_string()
+        }
+    }
+
+    pub fn push_win(&mut self, milestone: WinMilestone) {
+        self.last_win_timestamp = milestone.timestamp.clone();
+        self.recent_wins.insert(0, milestone);
+        if self.recent_wins.len() > 14 {
+            self.recent_wins.truncate(14);
+        }
+    }
+
+    pub fn merge_from(&mut self, other: &OptimizationStats) {
+        self.cache_bytes_freed = self
+            .cache_bytes_freed
+            .saturating_add(other.cache_bytes_freed);
+        self.cache_sessions = self.cache_sessions.saturating_add(other.cache_sessions);
+        if other.best_cache_bytes > self.best_cache_bytes {
+            self.best_cache_bytes = other.best_cache_bytes;
+        }
+
+        self.ram_bytes_freed = self.ram_bytes_freed.saturating_add(other.ram_bytes_freed);
+        self.memory_sessions = self.memory_sessions.saturating_add(other.memory_sessions);
+        if other.best_ram_bytes >= self.best_ram_bytes && other.best_ram_bytes > 0 {
+            self.best_ram_bytes = other.best_ram_bytes;
+            if other.best_ram_before_pct.is_some() && other.best_ram_after_pct.is_some() {
+                self.best_ram_before_pct = other.best_ram_before_pct;
+                self.best_ram_after_pct = other.best_ram_after_pct;
+            }
+        }
+
+        self.bloat_bytes_freed = self
+            .bloat_bytes_freed
+            .saturating_add(other.bloat_bytes_freed);
+        self.bloat_packages_removed = self
+            .bloat_packages_removed
+            .saturating_add(other.bloat_packages_removed);
+        self.debloat_sessions = self.debloat_sessions.saturating_add(other.debloat_sessions);
+        self.apk_backups_saved = self
+            .apk_backups_saved
+            .saturating_add(other.apk_backups_saved);
+
+        self.media_bytes_freed = self
+            .media_bytes_freed
+            .saturating_add(other.media_bytes_freed);
+        self.media_files_deleted = self
+            .media_files_deleted
+            .saturating_add(other.media_files_deleted);
+        self.media_files_backed_up = self
+            .media_files_backed_up
+            .saturating_add(other.media_files_backed_up);
+
+        self.junk_bytes_freed = self.junk_bytes_freed.saturating_add(other.junk_bytes_freed);
+        self.junk_items_cleaned = self
+            .junk_items_cleaned
+            .saturating_add(other.junk_items_cleaned);
+
+        self.art_apps_boosted = self.art_apps_boosted.saturating_add(other.art_apps_boosted);
+        self.art_sessions = self.art_sessions.saturating_add(other.art_sessions);
+
+        self.apps_hibernated = self.apps_hibernated.saturating_add(other.apps_hibernated);
+        self.tune_applied_count = self
+            .tune_applied_count
+            .saturating_add(other.tune_applied_count);
+
+        if other.last_win_timestamp > self.last_win_timestamp {
+            self.last_win_timestamp = other.last_win_timestamp.clone();
+        }
+        self.recent_wins.extend(other.recent_wins.iter().cloned());
+        self.recent_wins
+            .sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        if self.recent_wins.len() > 14 {
+            self.recent_wins.truncate(14);
+        }
+    }
+
+    pub fn share_card_text(&self, scope_label: &str, lang: Language) -> String {
+        let total = format_bytes_or_zero(self.total_reclaimed_bytes());
+        let cache = format_bytes_or_zero(self.cache_bytes_freed);
+        let ram = format_bytes_or_zero(self.ram_bytes_freed);
+        let bloat = format_bytes_or_zero(self.bloat_bytes_freed);
+        let files = format_bytes_or_zero(self.files_and_junk_bytes());
+        let ram_ba = match (self.best_ram_before_pct, self.best_ram_after_pct) {
+            (Some(b), Some(a)) if b > a => format!(" (RAM {b}% -> {a}%)"),
+            _ => String::new(),
+        };
+        let rank = self.rank_tier();
+
+        match lang {
+            Language::Id => format!(
+                "ColkeApp KPI — Anda Menang Banyak!! [{badge}]\n\
+                 Perangkat: {scope_label}\n\
+                 Total Ruang & Memori Diselamatkan: {total}\n\
+                 • Cache dibuang: {cache} ({cs} sesi)\n\
+                 • Memory sampah (RAM) dibuang: {ram}{ram_ba}\n\
+                 • Bloatware lenyap: {bloat} ({bp} paket, {apk} backup APK)\n\
+                 • Media & Deep Junk bersih: {files} ({fc} item)\n\
+                 • Boost & Hibernate: {art} app ART Boost • {hib} app Hibernate\n\
+                 {eq}\n\
+                 Gratis & Open-Source: https://github.com/agusiriawan/colkeapp",
+                badge = rank.badge(lang),
+                cs = self.cache_sessions,
+                bp = self.bloat_packages_removed,
+                apk = self.apk_backups_saved,
+                fc = self.files_and_junk_count(),
+                art = self.art_apps_boosted,
+                hib = self.apps_hibernated,
+                eq = self.real_world_equivalent(lang),
+            ),
+            Language::En => format!(
+                "ColkeApp KPI — Big Win!! [{badge}]\n\
+                 Device: {scope_label}\n\
+                 Total Storage & Memory Reclaimed: {total}\n\
+                 • Cache cleared: {cache} ({cs} sessions)\n\
+                 • Junk memory (RAM) freed: {ram}{ram_ba}\n\
+                 • Bloatware removed: {bloat} ({bp} pkgs, {apk} APK backups)\n\
+                 • Media & Deep Junk cleaned: {files} ({fc} items)\n\
+                 • Boost & Hibernate: {art} ART Boosted • {hib} Hibernated\n\
+                 {eq}\n\
+                 Free & Open-Source: https://github.com/agusiriawan/colkeapp",
+                badge = rank.badge(lang),
+                cs = self.cache_sessions,
+                bp = self.bloat_packages_removed,
+                apk = self.apk_backups_saved,
+                fc = self.files_and_junk_count(),
+                art = self.art_apps_boosted,
+                hib = self.apps_hibernated,
+                eq = self.real_world_equivalent(lang),
+            ),
+        }
+    }
+}
+
+pub fn format_bytes_or_zero(bytes: u64) -> String {
+    if bytes == 0 {
+        "0 MB".to_string()
+    } else {
+        format_bytes(bytes)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceHistory {
     pub serial: String,
@@ -497,9 +876,105 @@ pub struct DeviceHistory {
     pub initial_package_count: usize,
     pub initial_packages_snapshot: Vec<String>,
     pub sessions: Vec<DebloatSession>,
+    #[serde(default)]
+    pub optimization_stats: OptimizationStats,
 }
 
 impl DeviceHistory {
+    pub fn friendly_name(&self) -> String {
+        if self.brand.is_empty() && self.model.is_empty() {
+            self.serial.clone()
+        } else if self
+            .model
+            .to_lowercase()
+            .starts_with(&self.brand.to_lowercase())
+        {
+            self.model.clone()
+        } else {
+            format!("{} {}", self.brand, self.model)
+        }
+    }
+
+    /// Returns cumulative KPI stats for this device, seamlessly backfilling bloatware totals
+    /// from existing historical `DebloatSession` entries created before KPI tracking was added.
+    pub fn effective_kpi(&self) -> OptimizationStats {
+        let mut stats = self.optimization_stats.clone();
+        let mut hist_bloat_bytes = 0u64;
+        let mut hist_bloat_pkgs = 0u32;
+        let mut hist_sessions = 0u32;
+        let mut hist_apks = 0u32;
+        let mut backfilled_wins: Vec<WinMilestone> = Vec::new();
+        let dev_name = self.friendly_name();
+
+        for sess in &self.sessions {
+            if sess.dry_run {
+                continue;
+            }
+            let mut s_pkgs = 0u32;
+            let mut s_bytes = 0u64;
+            let mut s_apks = 0u32;
+            for r in &sess.results {
+                if r.success
+                    && matches!(
+                        r.action,
+                        DebloatAction::UninstallUser0 | DebloatAction::Disable
+                    )
+                {
+                    s_pkgs += 1;
+                    s_bytes = s_bytes.saturating_add(r.size_bytes);
+                    if r.backup_apk_dir.is_some() {
+                        s_apks += 1;
+                    }
+                }
+            }
+            if s_pkgs > 0 {
+                hist_sessions += 1;
+                hist_bloat_pkgs = hist_bloat_pkgs.saturating_add(s_pkgs);
+                hist_bloat_bytes = hist_bloat_bytes.saturating_add(s_bytes);
+                hist_apks = hist_apks.saturating_add(s_apks);
+                if stats.recent_wins.is_empty() {
+                    let preset = sess
+                        .preset_name
+                        .clone()
+                        .unwrap_or_else(|| "Debloat".to_string());
+                    backfilled_wins.push(WinMilestone {
+                        timestamp: sess.timestamp.clone(),
+                        category: WinCategory::Debloat,
+                        device_name: dev_name.clone(),
+                        headline: if s_bytes > 0 {
+                            format!("{s_pkgs} paket lenyap (~{})", format_bytes(s_bytes))
+                        } else {
+                            format!("{s_pkgs} paket lenyap")
+                        },
+                        detail: preset,
+                        bytes_reclaimed: s_bytes,
+                    });
+                }
+            }
+        }
+
+        if hist_bloat_bytes > stats.bloat_bytes_freed {
+            stats.bloat_bytes_freed = hist_bloat_bytes;
+        }
+        if hist_bloat_pkgs > stats.bloat_packages_removed {
+            stats.bloat_packages_removed = hist_bloat_pkgs;
+        }
+        if hist_sessions > stats.debloat_sessions {
+            stats.debloat_sessions = hist_sessions;
+        }
+        if hist_apks > stats.apk_backups_saved {
+            stats.apk_backups_saved = hist_apks;
+        }
+        if stats.recent_wins.is_empty() && !backfilled_wins.is_empty() {
+            backfilled_wins.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            backfilled_wins.truncate(14);
+            if let Some(first) = backfilled_wins.first() {
+                stats.last_win_timestamp = first.timestamp.clone();
+            }
+            stats.recent_wins = backfilled_wins;
+        }
+        stats
+    }
     pub fn active_debloated_packages(&self) -> Vec<ActionResultRecord> {
         let mut latest: BTreeMap<String, ActionResultRecord> = BTreeMap::new();
         for session in &self.sessions {
@@ -537,6 +1012,24 @@ pub struct HistoryStore {
     pub version: u32,
     pub devices: BTreeMap<String, DeviceHistory>,
     pub custom_presets: Vec<Preset>,
+}
+
+impl HistoryStore {
+    /// Aggregates optimization KPI victories across all saved Android devices.
+    pub fn total_kpi(&self) -> OptimizationStats {
+        let mut agg = OptimizationStats::default();
+        for dev in self.devices.values() {
+            agg.merge_from(&dev.effective_kpi());
+        }
+        agg
+    }
+
+    pub fn device_kpi(&self, serial: &str) -> OptimizationStats {
+        self.devices
+            .get(serial)
+            .map(DeviceHistory::effective_kpi)
+            .unwrap_or_default()
+    }
 }
 
 impl Default for HistoryStore {

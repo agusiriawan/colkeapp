@@ -4,8 +4,8 @@ use crate::history::{history_dir, write_device_report};
 use crate::i18n::tr;
 use crate::models::{ActionResultRecord, DebloatAction, format_bytes};
 use crate::ui::{
-    DeckCardSpec, ToolIconKind, badge, card_frame, deck_card, primary_button, subtle_card_frame,
-    tool_icon,
+    DeckCardSpec, ToolIconKind, badge, card_frame, deck_card, kpi_view, primary_button,
+    subtle_card_frame, tool_icon,
 };
 use egui::{CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Stroke, Ui};
 use std::collections::HashSet;
@@ -120,6 +120,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     }
 
     ui.add_space(10.0);
+    kpi_view::render_victory_banner(app, ui, false);
 
     if app.history.devices.is_empty() {
         card_frame(&c).show(ui, |ui| {
