@@ -941,6 +941,20 @@ impl AdbClient {
         }
     }
 
+    /// Checks whether a package is still actively installed for User 0 (`pm list packages --user 0`).
+    /// Returns `true` conservatively if the ADB query itself fails (e.g. cable disconnected) so we
+    /// never falsely treat an ADB transport error as "already uninstalled".
+    fn is_package_installed_u0(&self, serial: &str, pkg: &str) -> bool {
+        let Ok(out) = self.shell(serial, &["pm", "list", "packages", "--user", "0", pkg]) else {
+            return true;
+        };
+        if pm_output_has_shell_exception(&out) {
+            return true;
+        }
+        let needle = format!("package:{pkg}");
+        out.lines().any(|line| line.trim() == needle)
+    }
+
     /// Lifts any Soft-Freeze restrictions (`pm unsuspend`, `appops default`, `standby-bucket active`)
     /// so 1-Click Restore works seamlessly for OEM-locked packages that were soft-frozen.
     fn lift_soft_freeze(&self, serial: &str, pkg: &str) -> bool {
@@ -1064,6 +1078,47 @@ impl AdbClient {
             }
         }
 
+        // MIUI 12.5 / Android 10 edge case (e.g. `com.miui.android.fashiongallery` on Redmi Note 7):
+        // `pm uninstall -k --user 0` returns `Failure [-1000]` and `pm disable-user --user 0` throws
+        // `IllegalArgumentException: Unknown package: <pkg>`. Retry `pm disable-user <pkg>` without
+        // `--user 0` first; if still unknown, verify whether the package is already absent for User 0.
+        if is_package_unknown_error(&disable_err_detail) {
+            if let Ok(alt_out) = self.shell(serial, &["pm", "disable-user", &entry.package_name]) {
+                let alt_trim = alt_out.trim();
+                let alt_low = alt_trim.to_lowercase();
+                if alt_low.contains("new state: disabled") || alt_low.contains("success") {
+                    return ActionResultRecord {
+                        package_name: entry.package_name.clone(),
+                        label,
+                        action: DebloatAction::Disable,
+                        success: true,
+                        raw_output: format!(
+                            "Uninstall ditolak OEM ({original_err}) -> otomatis fallback Disable berhasil: {alt_trim}"
+                        ),
+                        is_system: entry.is_system,
+                        restored: false,
+                        backup_apk_dir,
+                        size_bytes: entry.apk_size_bytes,
+                    };
+                }
+            }
+            if !self.is_package_installed_u0(serial, &entry.package_name) {
+                return ActionResultRecord {
+                    package_name: entry.package_name.clone(),
+                    label,
+                    action: DebloatAction::UninstallUser0,
+                    success: true,
+                    raw_output: format!(
+                        "Paket sudah tidak terpasang di User 0 ({original_err} -> stub OEM sudah bersih)"
+                    ),
+                    is_system: entry.is_system,
+                    restored: false,
+                    backup_apk_dir,
+                    size_bytes: entry.apk_size_bytes,
+                };
+            }
+        }
+
         // Tier 3: Reversible Soft-Freeze when OEM marks the package strictly `non-disable` /
         // protected against both uninstall and disable-user (e.g. Motorola Android 15 `com.amazon.appmanager`,
         // which also rejects `am force-stop` with `Failure: package is non-forcestop`).
@@ -1114,7 +1169,7 @@ impl AdbClient {
                 "ignore",
             ],
         );
-        let bucket_ok = shell_cmd_succeeded(&self.shell(
+        let (bucket_ok, bucket_label) = if shell_cmd_succeeded(&self.shell(
             serial,
             &[
                 "am",
@@ -1122,7 +1177,17 @@ impl AdbClient {
                 &entry.package_name,
                 "restricted",
             ],
-        ));
+        )) {
+            (true, "standby restricted")
+        } else if shell_cmd_succeeded(&self.shell(
+            serial,
+            &["am", "set-standby-bucket", &entry.package_name, "rare"],
+        )) {
+            // Android 10 (SDK 29) predates the `restricted` bucket; `rare` is the strictest tier.
+            (true, "standby rare")
+        } else {
+            (false, "")
+        };
         let cleared = self
             .shell(serial, &["pm", "clear", "--user", "0", &entry.package_name])
             .is_ok_and(|o| o.to_lowercase().contains("success"));
@@ -1147,7 +1212,7 @@ impl AdbClient {
                 applied.push("clear data");
             }
             if bucket_ok {
-                applied.push("standby restricted");
+                applied.push(bucket_label);
             }
             if suspended {
                 applied.push("suspended");
@@ -1964,7 +2029,10 @@ fn detect_os_flavor(
     if let Some(miui) = props.get("ro.miui.ui.version.name")
         && !miui.is_empty()
     {
-        return (OsFlavor::Miui, format!("MIUI {miui} ({incremental})"));
+        return (
+            OsFlavor::Miui,
+            format!("MIUI {} ({incremental})", format_miui_version(miui)),
+        );
     }
     if let Some(oneui) = props.get("ro.build.version.oneui")
         && !oneui.is_empty()
@@ -2631,6 +2699,37 @@ fn shell_cmd_succeeded(res: &Result<String, String>) -> bool {
     }
 }
 
+/// Converts raw `ro.miui.ui.version.name` codes such as `V125`, `V130`, `V140`, or `V12`
+/// into human-readable labels (`12.5`, `13`, `14`, `12`).
+fn format_miui_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix('V')
+        .or_else(|| trimmed.strip_prefix('v'))
+        && rest.chars().all(|c| c.is_ascii_digit())
+    {
+        if rest.len() == 3 {
+            let major = &rest[..2];
+            let minor = &rest[2..];
+            if minor == "0" {
+                return major.to_string();
+            }
+            return format!("{major}.{minor}");
+        }
+        if !rest.is_empty() {
+            return rest.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Reports whether a `pm` error indicates that the package is unknown or already absent for User 0
+/// (e.g. `java.lang.IllegalArgumentException: Unknown package: com.miui.android.fashiongallery`).
+fn is_package_unknown_error(output: &str) -> bool {
+    let lower = output.to_lowercase();
+    lower.contains("unknown package:") || lower.contains("not installed for 0")
+}
+
 /// Reports whether `pm suspend --user 0 <pkg>` actually transitioned the package
 /// into suspended state (`new suspended state: true`), avoiding false positives on
 /// OEM-protected packages where Android exits 0 with `new suspended state: false`.
@@ -2656,6 +2755,9 @@ pub fn should_fallback_to_disable(output: &str) -> bool {
         || lower.contains("package is protected")
         || lower.contains("non-disableable")
         || lower.contains("cannot disable")
+        || lower.contains("only root can delete")
+        || lower.contains("only root can")
+        || lower.contains("cannot uninstall system")
 }
 
 #[cfg(test)]
@@ -2834,6 +2936,9 @@ Current Device Policy Manager state:
             "Failure: package is non-disable"
         ));
         assert!(should_fallback_to_disable("Failure: package is protected"));
+        assert!(should_fallback_to_disable(
+            "Failure [only root can delete system app for a particular user]"
+        ));
         assert!(!should_fallback_to_disable("Success"));
         assert!(!should_fallback_to_disable("Failure [not installed for 0]"));
         assert!(shell_cmd_succeeded(&Ok(String::new())));
@@ -2853,6 +2958,15 @@ Current Device Policy Manager state:
         assert!(!pm_suspend_succeeded(
             "java.lang.SecurityException: Permission Denial"
         ));
+        assert!(is_package_unknown_error(
+            "Exception occurred while executing:\njava.lang.IllegalArgumentException: Unknown package: com.miui.android.fashiongallery"
+        ));
+        assert!(is_package_unknown_error("Failure [not installed for 0]"));
+        assert!(!is_package_unknown_error("Failure [-1000]"));
+        assert_eq!(format_miui_version("V125"), "12.5");
+        assert_eq!(format_miui_version("V140"), "14");
+        assert_eq!(format_miui_version("V130"), "13");
+        assert_eq!(format_miui_version("V12"), "12");
     }
 
     /// Manual live-device smoke test (ignored during normal `cargo test`).

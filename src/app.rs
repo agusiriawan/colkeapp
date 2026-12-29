@@ -596,6 +596,8 @@ pub struct ColkeApp {
     pub update_check_status: Option<Result<UpdateCheckInfo, String>>,
     pub show_update_modal: bool,
     pub hide_update_banner_session: bool,
+    auto_prompted_update_tag: Option<String>,
+    pending_auto_update_modal: bool,
 
     // Metri Bug Tracker & Telemetry UI state
     pub show_bug_report_modal: bool,
@@ -722,6 +724,8 @@ impl ColkeApp {
             update_check_status: None,
             show_update_modal: false,
             hide_update_banner_session: false,
+            auto_prompted_update_tag: None,
+            pending_auto_update_modal: false,
             show_bug_report_modal: false,
             bug_report_is_feedback: false,
             bug_report_category: BugReportCategory::Debloat,
@@ -781,9 +785,22 @@ impl ColkeApp {
             .map(DeviceTelemetrySnapshot::from_device_info)
     }
 
-    fn emit_telemetry(&self, report: TelemetryReportBuilder) {
+    fn emit_telemetry(&self, mut report: TelemetryReportBuilder) {
         if !self.settings.telemetry_enabled || !telemetry::is_configured() {
             return;
+        }
+        // Transient USB/Wi-Fi cable disconnects mid-operation are normal physical events,
+        // not application regressions — log them as informational diagnostics instead of
+        // opening/reopening Metri error issues (e.g. Issue #4 on Xiaomi 12T).
+        if matches!(report.event_type, "error" | "fail")
+            && (report.error_code == "ADB_DEVICE_DISCONNECTED"
+                || telemetry::is_adb_disconnect_error(&report.message)
+                || telemetry::is_adb_disconnect_error(&report.stack_trace))
+        {
+            report.event_type = "diagnostic";
+            report.severity = "info";
+            report.error_code = "ADB_DEVICE_DISCONNECTED".into();
+            report.title = "ADB device disconnected mid-operation".into();
         }
         let serials_owned = self.known_serials_owned();
         let serial_refs: Vec<&str> = serials_owned.iter().map(String::as_str).collect();
@@ -1347,14 +1364,17 @@ impl ColkeApp {
 
         thread::spawn(move || {
             let started = Instant::now();
-            let mut results = Vec::with_capacity(entries.len());
-            for entry in entries {
+            let total_entries = entries.len();
+            let mut results = Vec::with_capacity(total_entries);
+            for (idx, entry) in entries.into_iter().enumerate() {
                 let _ = tx.send(WorkerEvent::LogLine(format!(
                     "-> {} : {}",
                     action.label(),
                     entry.package_name
                 )));
                 let rec = adb.execute_package_action(&serial, &entry, action, dry_run, auto_backup);
+                let disconnected =
+                    !rec.success && telemetry::is_adb_disconnect_error(&rec.raw_output);
                 let bkp_tag = if rec.backup_apk_dir.is_some() {
                     " [APK backed up]"
                 } else {
@@ -1368,6 +1388,15 @@ impl ColkeApp {
                     rec.raw_output
                 )));
                 results.push(rec);
+                if disconnected {
+                    let remaining = total_entries.saturating_sub(idx + 1);
+                    if remaining > 0 {
+                        let _ = tx.send(WorkerEvent::LogLine(format!(
+                            "!! Koneksi ADB terputus — {remaining} paket tersisa dibatalkan otomatis."
+                        )));
+                    }
+                    break;
+                }
             }
             let _ = tx.send(WorkerEvent::ActionFinished {
                 serial,
@@ -1910,6 +1939,8 @@ impl ColkeApp {
                                 ));
                                 if !silent {
                                     self.hide_update_banner_session = false;
+                                    self.pending_auto_update_modal = false;
+                                    self.auto_prompted_update_tag = Some(info.latest_tag.clone());
                                     self.show_update_modal = true;
                                     self.toast = Some((
                                         format!(
@@ -1918,6 +1949,19 @@ impl ColkeApp {
                                         ),
                                         c.amber,
                                     ));
+                                } else if should_auto_popup_update_modal(
+                                    true,
+                                    &info.latest_tag,
+                                    self.settings.dismissed_update_tag.as_deref(),
+                                    self.auto_prompted_update_tag.as_deref(),
+                                ) {
+                                    self.hide_update_banner_session = false;
+                                    self.auto_prompted_update_tag = Some(info.latest_tag.clone());
+                                    if self.has_other_modal_open() {
+                                        self.pending_auto_update_modal = true;
+                                    } else {
+                                        self.show_update_modal = true;
+                                    }
                                 }
                             } else {
                                 self.log(format!(
@@ -2110,19 +2154,43 @@ impl ColkeApp {
                         Err(e) => {
                             self.packages.clear();
                             self.log(format!("Package scan error: {e}"));
-                            self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "error",
-                                severity: "error",
-                                category: "adb",
-                                error_code: "PACKAGE_SCAN_FAILED".into(),
-                                title: "Android package scan failed".into(),
-                                message: e.clone(),
-                                stack_trace: String::new(),
-                                device: self.current_device_telemetry(),
-                                tags: vec!["adb".into(), "scan".into()],
-                                payload: None,
-                            });
-                            self.toast = Some((e, c.red));
+                            if telemetry::is_adb_disconnect_error(&e) {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: "info",
+                                    category: "adb",
+                                    error_code: "ADB_DEVICE_DISCONNECTED".into(),
+                                    title: "ADB device disconnected during package scan".into(),
+                                    message: e,
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["adb".into(), "scan".into(), "disconnect".into()],
+                                    payload: None,
+                                });
+                                self.toast = Some((
+                                    tr(
+                                        self.settings.language,
+                                        "Koneksi USB/Wi-Fi terputus saat memindai paket — sambungkan ulang kabel lalu klik Rescan.",
+                                        "USB/Wi-Fi connection dropped during package scan — reconnect cable and click Rescan.",
+                                    )
+                                    .to_string(),
+                                    c.amber,
+                                ));
+                            } else {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "error",
+                                    severity: "error",
+                                    category: "adb",
+                                    error_code: "PACKAGE_SCAN_FAILED".into(),
+                                    title: "Android package scan failed".into(),
+                                    message: e.clone(),
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["adb".into(), "scan".into()],
+                                    payload: None,
+                                });
+                                self.toast = Some((e, c.red));
+                            }
                         }
                     }
 
@@ -2154,6 +2222,35 @@ impl ColkeApp {
                                         "adb".into(),
                                         "unauthorized".into(),
                                         "onboarding".into(),
+                                    ],
+                                    payload: Some(json!({
+                                        "wireless": info.serial.contains(':'),
+                                        "connection_state": info.connection_state.label(),
+                                    })),
+                                });
+                            } else if matches!(
+                                info.connection_state,
+                                crate::models::AdbConnectionState::Offline
+                                    | crate::models::AdbConnectionState::Other(_)
+                            ) || info.sdk_int == 0
+                            {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: "info",
+                                    category: "adb",
+                                    error_code: "ADB_DEVICE_OFFLINE".into(),
+                                    title: "Device offline or disconnected during inspection"
+                                        .into(),
+                                    message: format!(
+                                        "Device state: {} (USB/Wi-Fi link interrupted before properties could be read).",
+                                        info.connection_state.label()
+                                    ),
+                                    stack_trace: String::new(),
+                                    device: None,
+                                    tags: vec![
+                                        "adb".into(),
+                                        "offline".into(),
+                                        "disconnect".into(),
                                     ],
                                     payload: Some(json!({
                                         "wireless": info.serial.contains(':'),
@@ -4214,6 +4311,16 @@ impl ColkeApp {
         }
     }
 
+    fn has_other_modal_open(&self) -> bool {
+        self.pending_modal.is_some()
+            || self.pending_media_modal.is_some()
+            || self.completion_summary.is_some()
+            || self.show_wireless_modal
+            || self.show_usb_guide_modal
+            || self.show_bug_report_modal
+            || self.show_scrcpy_modal
+    }
+
     fn render_update_available_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
         if !self.show_update_modal {
             return;
@@ -5174,6 +5281,13 @@ impl eframe::App for ColkeApp {
                 }
             });
 
+        if self.pending_auto_update_modal && !self.has_other_modal_open() {
+            self.pending_auto_update_modal = false;
+            if self.available_update().is_some() {
+                self.show_update_modal = true;
+            }
+        }
+
         let scope = ui.scope_id();
         self.render_confirmation_modal(ui.ctx(), scope.with("modal_confirm_bg"));
         self.render_wireless_modal(ui.ctx(), scope.with("modal_wireless_bg"));
@@ -5340,4 +5454,53 @@ fn bottom_toggle_chip(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
+}
+
+/// Decides whether a silent background GitHub release check should automatically open
+/// the foreground "Update Available" modal dialog (at most once per release tag per session,
+/// and never for a tag the user explicitly skipped with "Abaikan Versi Ini").
+fn should_auto_popup_update_modal(
+    is_newer: bool,
+    latest_tag: &str,
+    dismissed_tag: Option<&str>,
+    already_prompted_tag: Option<&str>,
+) -> bool {
+    is_newer
+        && !latest_tag.trim().is_empty()
+        && dismissed_tag != Some(latest_tag)
+        && already_prompted_tag != Some(latest_tag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_popup_update_modal_respects_dismiss_and_session_dedup() {
+        // First time a newer release is discovered in background -> pop up!
+        assert!(should_auto_popup_update_modal(true, "v1.5.2", None, None));
+        // Same release already prompted in this session -> do not spam modal again
+        assert!(!should_auto_popup_update_modal(
+            true,
+            "v1.5.2",
+            None,
+            Some("v1.5.2")
+        ));
+        // User clicked "Abaikan Versi Ini" for v1.5.2 -> stay quiet for v1.5.2
+        assert!(!should_auto_popup_update_modal(
+            true,
+            "v1.5.2",
+            Some("v1.5.2"),
+            None
+        ));
+        // Later a newer v1.5.3 ships -> pop up again even though v1.5.2 was skipped
+        assert!(should_auto_popup_update_modal(
+            true,
+            "v1.5.3",
+            Some("v1.5.2"),
+            Some("v1.5.2")
+        ));
+        // Already up to date -> never pop up
+        assert!(!should_auto_popup_update_modal(false, "v1.5.2", None, None));
+    }
 }

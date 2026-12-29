@@ -143,6 +143,38 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.5.2",
+        date: "2026-12-29",
+        headline_id: "Support ColorOS 17 / Android 17 Fallback, Fix MIUI 12.5 Stub & Auto-Stop saat Kabel Putus",
+        headline_en: "ColorOS 17 / Android 17 Fallback, MIUI 12.5 Stub Fix & Clean USB Disconnect Handling",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Dukungan penuh **ColorOS 17 / Android 17 (SDK 37)**: saat ROM menolak uninstall sistem dengan `only root can delete system app for a particular user`, ColkeApp kini otomatis masuk ke fallback non-root 3 tahap (`pm disable-user` -> **Soft-Freeze**).",
+                text_en: "Full **ColorOS 17 / Android 17 (SDK 37)** support: when firmware rejects system uninstalls with `only root can delete system app for a particular user`, ColkeApp now automatically falls back to non-root `pm disable-user` -> reversible **Soft-Freeze**.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Penanganan khusus stub OEM MIUI 12.5 / Android 10 (seperti `com.miui.android.fashiongallery` di Redmi Note 7) saat `Failure [-1000]` + `Unknown package`: mencoba `pm disable-user <pkg>`, memverifikasi langsung via `pm list packages --user 0`, plus fallback standby bucket `rare` di Android ≤ 10 dan label rapi `MIUI 12.5`.",
+                text_en: "Dedicated MIUI 12.5 / Android 10 OEM stub handling (`Failure [-1000]` + `Unknown package`): retries `pm disable-user <pkg>`, verifies User 0 presence via `pm list packages --user 0`, falls back to the `rare` standby bucket on Android <= 10, and formats labels cleanly as `MIUI 12.5`.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "Putus kabel USB/Wi-Fi di tengah proses kini **menghentikan sisa batch otomatis**, menampilkan notifikasi sambung ulang yang ramah, serta tidak salah melabeli perangkat `Offline` sebagai `Unsupported`.",
+                text_en: "Mid-operation USB/Wi-Fi cable disconnects now **abort remaining batch actions early**, display a clear reconnect prompt, and no longer misreport `Offline` devices as `Unsupported`.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Added,
+                text_id: "Saat rilis baru tersedia di GitHub, **modal dialog Update Tersedia** kini otomatis muncul (1x per versi, menunggu rapi jika ada dialog lain aktif) lengkap dengan changelog & tombol 1-klik Download Installer.",
+                text_en: "When a newer GitHub release is detected in the background, the **Update Available modal dialog** now pops up automatically (once per version, queued if another modal is open) with release notes & 1-click installer download.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.5.1",
         date: "2026-12-29",
         headline_id: "Fix Paket Terkunci OEM `non-disable` / `non-forcestop` (Soft-Freeze Otomatis + 1-Click Restore)",

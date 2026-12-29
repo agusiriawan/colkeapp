@@ -2,6 +2,23 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.5.2] - 2026-12-29
+
+### Fixed
+- **OPPO ColorOS 17 / Android 17 (SDK 37) System App Uninstall Fallback (`src/adb.rs`, `src/telemetry.rs`)**:
+  - Expanded `should_fallback_to_disable()` to detect **`Failure [only root can delete system app for a particular user]`** (and `only root can` / `cannot uninstall system`), automatically engaging the 3-tier non-root fallback (`pm disable-user --user 0` → reversible **Soft-Freeze**) on ColorOS 17 / Android 17 devices such as OPPO CPH2819 (fixing Metri Issue `#3` reopen). Added `PM_ROOT_REQUIRED_SYSTEM_APP` telemetry classification.
+- **MIUI 12.5 / Android 10 Ghost Stub (`Unknown package`) & Standby Bucket Fallback (`src/adb.rs`)**:
+  - When `pm uninstall -k --user 0` returns `Failure [-1000]` and `pm disable-user --user 0` throws `IllegalArgumentException: Unknown package` (e.g. `com.miui.android.fashiongallery` on Redmi Note 7 / MIUI 12.5 / Android 10, Metri Issue `#9`), ColkeApp now retries `pm disable-user <pkg>` without `--user 0` and verifies actual User 0 presence via `pm list packages --user 0` (conservatively guarding against transport errors), succeeding cleanly when the stub is already absent from User 0.
+  - Added automatic `am set-standby-bucket <pkg> rare` fallback in Tier 3 Soft-Freeze for Android ≤ 10 (SDK ≤ 29) devices that predate the Android 11 `restricted` bucket.
+- **Clean USB/Wi-Fi Cable Disconnect Handling, Batch Early-Stop & Offline Diagnostics (`src/app.rs`, `src/telemetry.rs`)**:
+  - Added surgical `is_adb_disconnect_error()` detection (`device ... not found`, `device offline`, `no devices/emulators found`, `protocol fault`, transport `closed`) without false-matching package/file errors (fixing Metri Issues `#4` & `#10`).
+  - Batch debloat loops now **abort early** the moment an ADB cable disconnects instead of firing remaining packages against a dead link; package scan disconnects display a clear amber reconnect toast; and all transient mid-operation disconnects normalize to `diagnostic` / `info` (`ADB_DEVICE_DISCONNECTED`).
+  - `Offline` or interrupted-`getprop` (`sdk_int == 0`) inspections are now logged as informational `ADB_DEVICE_OFFLINE` diagnostics instead of false-positive `SCAN_UNSUPPORTED` warnings (fixing Metri Issue `#11`).
+
+### Improved
+- **Automatic Update Modal Dialog on New GitHub Releases (`src/app.rs`)**: When background update checking detects a newer release, ColkeApp now automatically opens the centered **Update ColkeApp Tersedia!** modal dialog (once per version per session, queued politely if another dialog is active, and respecting *"Abaikan Versi Ini"* / *"Ingatkan Nanti"*), making new updates immediately noticeable with 1-click OS installer download & release notes.
+- **Human-Readable MIUI Version Labels (`src/adb.rs`)**: Formats raw `ro.miui.ui.version.name` codes such as `V125`, `V130`, and `V140` into clean labels (`MIUI 12.5`, `MIUI 13`, `MIUI 14`).
+
 ## [1.5.1] - 2026-12-29
 
 ### Fixed

@@ -649,6 +649,19 @@ pub fn install_panic_hook() {
 // Deterministic Error Classification (for accurate Metri issue grouping)
 // ============================================================================
 
+/// Detects transient ADB USB/Wi-Fi cable disconnect errors (e.g. `adb.exe: device '<serial>' not found`,
+/// `device offline`, `no devices/emulators found`, or `protocol fault`) without falsely matching
+/// package/file "not found" errors.
+pub fn is_adb_disconnect_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    (lower.contains("device") && lower.contains("not found"))
+        || lower.contains("device offline")
+        || lower.contains("no devices/emulators found")
+        || lower.contains("protocol fault")
+        || (lower.contains("transport") && lower.contains("closed"))
+        || (lower.contains("adb") && lower.contains("closed"))
+}
+
 /// Classifies a package debloat/disable/restore failure into a stable
 /// `(error_code, generic_title)` pair so Metri groups identical root causes cleanly.
 pub fn classify_action_failure(
@@ -675,6 +688,12 @@ pub fn classify_action_failure(
         return (
             "PM_PACKAGE_NON_DISABLE",
             "Package is marked non-disable / OEM-protected by ROM",
+        );
+    }
+    if lower.contains("only root can delete") || lower.contains("only root can") {
+        return (
+            "PM_ROOT_REQUIRED_SYSTEM_APP",
+            "ROM blocks pm uninstall --user 0 for system apps without root",
         );
     }
     if lower.contains("delete_failed_device_policy_manager") || lower.contains("device owner") {
@@ -713,7 +732,7 @@ pub fn classify_action_failure(
             "Device reported ADB unauthorized during operation",
         );
     }
-    if lower.contains("device offline") || lower.contains("not found") {
+    if is_adb_disconnect_error(&lower) {
         return (
             "ADB_DEVICE_DISCONNECTED",
             "ADB device disconnected or went offline mid-operation",
@@ -1026,9 +1045,26 @@ mod tests {
             "PM_PACKAGE_NON_DISABLE"
         );
         assert_eq!(
+            classify_action_failure(
+                DebloatAction::UninstallUser0,
+                "Failure [only root can delete system app for a particular user]"
+            )
+            .0,
+            "PM_ROOT_REQUIRED_SYSTEM_APP"
+        );
+        assert_eq!(
             classify_action_failure(DebloatAction::Disable, "device unauthorized").0,
             "ADB_UNAUTHORIZED"
         );
+        assert!(is_adb_disconnect_error(
+            "adb.exe: device 'abc123' not found"
+        ));
+        assert!(is_adb_disconnect_error("error: device offline"));
+        assert!(is_adb_disconnect_error("error: no devices/emulators found"));
+        assert!(!is_adb_disconnect_error("Failure [not installed for 0]"));
+        assert!(!is_adb_disconnect_error(
+            "java.lang.SecurityException: Shell does not have permission to access user 150"
+        ));
     }
 
     #[test]
