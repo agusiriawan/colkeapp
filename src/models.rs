@@ -24,7 +24,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: Language::Id,
-            dark_mode: true,
+            dark_mode: false,
             auto_backup_apk: true,
             auto_backup_media: true,
             include_usage_stats: true,
@@ -780,4 +780,110 @@ impl CompletionSummary {
             ),
         }
     }
+}
+
+/// Live animation scale & Private DNS configuration read from Android `settings global`.
+#[derive(Debug, Clone)]
+pub struct DeviceTuneState {
+    pub window_scale: f32,
+    pub transition_scale: f32,
+    pub animator_scale: f32,
+    pub private_dns_mode: String,
+    pub private_dns_specifier: String,
+}
+
+impl Default for DeviceTuneState {
+    fn default() -> Self {
+        Self {
+            window_scale: 1.0,
+            transition_scale: 1.0,
+            animator_scale: 1.0,
+            private_dns_mode: "opportunistic".into(),
+            private_dns_specifier: String::new(),
+        }
+    }
+}
+
+/// Summary of an ART App Booster run (`speed-profile` or `bg-dexopt-job`).
+#[derive(Debug, Clone)]
+pub struct ArtBoostSummary {
+    pub mode_label: String,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub duration_ms: u128,
+    pub dry_run: bool,
+    pub detail: String,
+}
+
+/// One user/bloat app entry in the App Hibernate (Background Restrictor) view.
+#[derive(Debug, Clone)]
+pub struct HibernateAppEntry {
+    pub package_name: String,
+    pub label: String,
+    pub is_restricted: bool,
+    pub standby_bucket: String,
+    pub is_protected: bool,
+    pub protect_reason: Option<String>,
+    pub is_heavy_candidate: bool,
+    pub apk_size_bytes: u64,
+}
+
+/// Live CPU hog row inside Thermal & Battery Health Monitor.
+#[derive(Debug, Clone)]
+pub struct CpuProcessInfo {
+    pub pid: u32,
+    pub cpu_percent: f32,
+    pub package_name: String,
+    pub label: String,
+    pub is_protected: bool,
+}
+
+/// Live Battery, Thermal Throttling & Top CPU telemetry report.
+#[derive(Debug, Clone)]
+pub struct ThermalHealthReport {
+    pub battery_level: u8,
+    pub battery_temp_c: f32,
+    pub battery_voltage_mv: u32,
+    pub battery_health: String,
+    pub battery_status: String,
+    pub battery_tech: String,
+    pub charge_counter_mah: Option<u32>,
+    pub thermal_status: String,
+    pub thermal_level: u8,
+    pub top_cpu: Vec<CpuProcessInfo>,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JunkItemKind {
+    LeftoverApk,
+    MessengerJunk,
+    OrphanAppData,
+}
+
+impl JunkItemKind {
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::LeftoverApk => tr(lang, "Installer APK Sisa", "Leftover APK"),
+            Self::MessengerJunk => tr(lang, "Sampah Chat/Media", "Messenger Junk"),
+            Self::OrphanAppData => tr(lang, "Sisa App Terhapus", "Orphan App Data"),
+        }
+    }
+}
+
+/// One cleanable leftover APK, messenger junk directory, or orphan `/sdcard/Android/data/<pkg>` folder.
+#[derive(Debug, Clone)]
+pub struct JunkEntry {
+    pub path: String,
+    pub label: String,
+    pub kind: JunkItemKind,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_epoch: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct JunkScanReport {
+    pub items: Vec<JunkEntry>,
+    pub total_bytes: u64,
 }

@@ -204,9 +204,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                             let fill = if is_sel {
                                 if c.dark {
-                                    egui::Color32::from_rgb(24, 33, 47)
+                                    egui::Color32::from_rgb(28, 45, 39)
                                 } else {
-                                    egui::Color32::from_rgb(242, 248, 255)
+                                    egui::Color32::from_rgb(235, 244, 238)
                                 }
                             } else {
                                 c.bg_card

@@ -39,6 +39,16 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             if ui.button(tr(lang, "Import JSON", "Import JSON")).clicked() {
                 app.show_import_preset_bar = !app.show_import_preset_bar;
             }
+            if ui
+                .button(if app.wizard_expanded {
+                    tr(lang, "Tutup Wizard", "Hide Wizard")
+                } else {
+                    "Quick Wizard"
+                })
+                .clicked()
+            {
+                app.wizard_expanded = !app.wizard_expanded;
+            }
             ui.checkbox(&mut app.dry_run, tr(lang, "Simulasi (Dry Run)", "Dry Run"))
                 .on_hover_text(tr(
                     lang,

@@ -5,26 +5,29 @@ use crate::history::{
 };
 use crate::i18n::{Language, tr};
 use crate::models::{
-    ActionResultRecord, AdbDeviceSummary, AppSettings, CacheScanReport, CompletionSummary,
-    DebloatAction, DeviceInfo, HistoryStore, KnownPackageMeta, MediaCleanResult, MediaFileEntry,
-    MemoryScanReport, PackageEntry, Preset, RamInfo, UpdateCheckInfo, format_bytes,
+    ActionResultRecord, AdbDeviceSummary, AppSettings, ArtBoostSummary, CacheScanReport,
+    CompletionSummary, DebloatAction, DeviceInfo, DeviceTuneState, HibernateAppEntry, HistoryStore,
+    JunkScanReport, KnownPackageMeta, MediaCleanResult, MediaFileEntry, MemoryScanReport,
+    PackageEntry, Preset, RamInfo, ThermalHealthReport, UpdateCheckInfo, format_bytes,
 };
 use crate::network::{
     APP_VERSION, check_latest_github_release, download_official_platform_tools,
     download_release_asset, load_cached_uad_database, sync_uad_database,
 };
+use crate::perf;
 use crate::presets::{builtin_presets, import_preset_from_file, resolve_preset_matches};
+use crate::remote::{RemoteController, launch_scrcpy, save_device_screenshot};
 use crate::telemetry::{
     self, DeviceTelemetrySnapshot, TelemetryIngestReceipt, TelemetryReportBuilder,
     classify_action_failure, ensure_install_id,
 };
 use crate::ui::{
-    ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, compat_colors,
-    device_view, history_view, kpi_card, packages_view, paint_mini_icon, presets_view,
+    ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, device_view,
+    history_view, kpi_card, packages_view, paint_mini_icon, phone_stage, presets_view,
     primary_button, status_dot, tool_icon, tools_view, wizard_bar,
 };
 use chrono::Local;
-use egui::{Color32, CornerRadius, Frame, Margin, ProgressBar, RichText, ScrollArea, Stroke};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,10 +46,244 @@ pub enum ActiveTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneStageMode {
+    DeviceInfo,
+    LiveRemote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupBrand {
+    Samsung,
+    Xiaomi,
+    Oppo,
+    Vivo,
+    Realme,
+    Infinix,
+    Tecno,
+    Itel,
+    Google,
+    OnePlus,
+    Motorola,
+    Nothing,
+}
+
+impl SetupBrand {
+    pub const POPULAR: &'static [SetupBrand] = &[
+        Self::Samsung,
+        Self::Xiaomi,
+        Self::Oppo,
+        Self::Vivo,
+        Self::Realme,
+        Self::Infinix,
+        Self::Tecno,
+        Self::Itel,
+    ];
+
+    pub const OTHER: &'static [SetupBrand] =
+        &[Self::Google, Self::OnePlus, Self::Motorola, Self::Nothing];
+
+    pub const ALL: &'static [SetupBrand] = &[
+        Self::Samsung,
+        Self::Xiaomi,
+        Self::Oppo,
+        Self::Vivo,
+        Self::Realme,
+        Self::Infinix,
+        Self::Tecno,
+        Self::Itel,
+        Self::Google,
+        Self::OnePlus,
+        Self::Motorola,
+        Self::Nothing,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Samsung => "Samsung",
+            Self::Xiaomi => "Xiaomi / HyperOS",
+            Self::Oppo => "OPPO",
+            Self::Vivo => "Vivo / iQOO",
+            Self::Realme => "Realme",
+            Self::Infinix => "Infinix",
+            Self::Tecno => "TECNO",
+            Self::Itel => "Itel",
+            Self::Google => "Google Pixel",
+            Self::OnePlus => "OnePlus",
+            Self::Motorola => "Motorola",
+            Self::Nothing => "Nothing",
+        }
+    }
+
+    pub fn card_mark(self) -> &'static str {
+        match self {
+            Self::Samsung => "SAMSUNG",
+            Self::Xiaomi => "xiaomi",
+            Self::Oppo => "oppo",
+            Self::Vivo => "vivo",
+            Self::Realme => "realme",
+            Self::Infinix => "Infinix",
+            Self::Tecno => "TECNO",
+            Self::Itel => "itel",
+            Self::Google => "Google",
+            Self::OnePlus => "1+ OnePlus",
+            Self::Motorola => "M moto",
+            Self::Nothing => "NOTHING",
+        }
+    }
+
+    pub fn phone_wordmark(self) -> &'static str {
+        match self {
+            Self::Samsung => "SAMSUNG",
+            Self::Xiaomi => "xiaomi",
+            Self::Oppo => "oppo",
+            Self::Vivo => "vivo",
+            Self::Realme => "realme",
+            Self::Infinix => "Infinix",
+            Self::Tecno => "TECNO",
+            Self::Itel => "itel",
+            Self::Google => "Google",
+            Self::OnePlus => "OnePlus",
+            Self::Motorola => "motorola",
+            Self::Nothing => "NOTHING",
+        }
+    }
+
+    pub fn usb_guide_steps(self, lang: Language) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Xiaomi => (
+                tr(
+                    lang,
+                    "Pengaturan -> Tentang Ponsel -> ketuk Versi OS / HyperOS 7x.",
+                    "Settings -> About Phone -> tap OS / HyperOS Version 7 times.",
+                ),
+                tr(
+                    lang,
+                    "Setelan Tambahan -> Opsi Pengembang -> aktifkan USB Debugging + USB Debugging (Setelan Keamanan).",
+                    "Additional Settings -> Developer Options -> enable USB Debugging + USB Debugging (Security Settings).",
+                ),
+                tr(
+                    lang,
+                    "Colok kabel data USB (pilih Transfer File / MTP) lalu tekan Izinkan pada pop-up RSA.",
+                    "Plug USB data cable (choose File Transfer / MTP) and tap Allow on the RSA prompt.",
+                ),
+            ),
+            Self::Samsung => (
+                tr(
+                    lang,
+                    "Pengaturan -> Tentang Ponsel -> Informasi Perangkat Lunak -> ketuk Nomor Versi (Build Number) 7x.",
+                    "Settings -> About Phone -> Software Information -> tap Build Number 7 times.",
+                ),
+                tr(
+                    lang,
+                    "Pilihan Pengembang -> aktifkan Debugging USB (Secure Folder / Knox aman, tidak perlu dihapus).",
+                    "Developer Options -> enable USB Debugging (Secure Folder / Knox stays safe).",
+                ),
+                tr(
+                    lang,
+                    "Di Windows, pastikan Samsung USB Driver terpasang jika HP tidak muncul, lalu tekan Allow di layar HP.",
+                    "On Windows, install Samsung USB Driver if undetected, then tap Allow on the phone screen.",
+                ),
+            ),
+            Self::Oppo | Self::Realme | Self::OnePlus => (
+                tr(
+                    lang,
+                    "Pengaturan -> Tentang Perangkat -> Versi -> ketuk Nomor Kompilasi (Build Number) 7x.",
+                    "Settings -> About Device -> Version -> tap Build Number 7 times.",
+                ),
+                tr(
+                    lang,
+                    "Pengaturan Sistem -> Opsi Developer -> nyalakan Debugging USB & Nonaktifkan Pemantauan Izin.",
+                    "System Settings -> Developer Options -> enable USB Debugging & Disable Permission Monitoring.",
+                ),
+                tr(
+                    lang,
+                    "Colok kabel USB, pilih mode Transfer File / Android Auto, lalu setujui pop-up RSA.",
+                    "Plug USB cable, choose File Transfer / Android Auto mode, then accept the RSA prompt.",
+                ),
+            ),
+            Self::Vivo => (
+                tr(
+                    lang,
+                    "Pengaturan -> Tentang Ponsel -> Informasi Perangkat Lunak -> ketuk Nomor Build 7x.",
+                    "Settings -> About Phone -> Software Information -> tap Build Number 7 times.",
+                ),
+                tr(
+                    lang,
+                    "Pengaturan Sistem -> Opsi Pengembang -> aktifkan Debugging USB (dan USB Debugging Security bila ada).",
+                    "System Settings -> Developer Options -> enable USB Debugging (and Security Settings if present).",
+                ),
+                tr(
+                    lang,
+                    "Colok USB ke PC (mode Transfer File), lalu tekan Allow pada dialog RSA di layar HP.",
+                    "Plug USB into PC (File Transfer mode), then tap Allow on the RSA dialog.",
+                ),
+            ),
+            Self::Infinix | Self::Tecno | Self::Itel => (
+                tr(
+                    lang,
+                    "Pengaturan -> Ponsel Saya (My Phone) -> ketuk Nomor Bentukan (Build Number) 7x.",
+                    "Settings -> My Phone -> tap Build Number 7 times.",
+                ),
+                tr(
+                    lang,
+                    "Sistem -> Opsi Pengembang -> aktifkan Debugging USB.",
+                    "System -> Developer Options -> enable USB Debugging.",
+                ),
+                tr(
+                    lang,
+                    "Gunakan kabel USB data (bukan kabel charger saja), ubah ke Transfer File, lalu klik Izinkan.",
+                    "Use a data-capable USB cable (not charge-only), switch to File Transfer, then tap Allow.",
+                ),
+            ),
+            Self::Google | Self::Motorola | Self::Nothing => (
+                tr(
+                    lang,
+                    "Pengaturan -> Tentang Ponsel -> ketuk Build Number 7x hingga Opsi Pengembang aktif.",
+                    "Settings -> About Phone -> tap Build Number 7 times to unlock Developer Options.",
+                ),
+                tr(
+                    lang,
+                    "Sistem -> Opsi Pengembang -> aktifkan USB Debugging.",
+                    "System -> Developer Options -> enable USB Debugging.",
+                ),
+                tr(
+                    lang,
+                    "Sambungkan kabel USB-C (Transfer File) atau gunakan Wi-Fi ADB, lalu setujui pop-up RSA.",
+                    "Connect USB-C cable (File Transfer) or use Wi-Fi ADB, then approve the RSA prompt.",
+                ),
+            ),
+        }
+    }
+
+    pub fn to_usb_guide_brand(self) -> UsbGuideBrand {
+        match self {
+            Self::Xiaomi => UsbGuideBrand::Xiaomi,
+            Self::Samsung => UsbGuideBrand::Samsung,
+            Self::Oppo | Self::Realme | Self::OnePlus => UsbGuideBrand::OppoRealme,
+            Self::Vivo => UsbGuideBrand::VivoIqoo,
+            Self::Infinix | Self::Tecno | Self::Itel => UsbGuideBrand::InfinixTecno,
+            Self::Google | Self::Motorola | Self::Nothing => UsbGuideBrand::PixelStock,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolsSubTab {
+    Boost,
+    Hibernate,
+    Health,
     Cache,
     Memory,
     Media,
+    Junk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HibernateFilter {
+    All,
+    SuggestedHeavy,
+    Hibernated,
+    Protected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,11 +481,34 @@ enum WorkerEvent {
     MediaProcessDone(Result<MediaCleanResult, String>),
     BugReportSent(Result<TelemetryIngestReceipt, String>),
     TelemetryTestDone(Result<TelemetryIngestReceipt, String>),
+    ScreenshotSaved(Result<PathBuf, String>),
+    TuneStateDone(Result<DeviceTuneState, String>),
+    TuneApplied(Result<String, String>),
+    ArtBoostProgress(usize, usize, String),
+    ArtBoostDone(Result<ArtBoostSummary, String>),
+    HibernateScanDone(Result<Vec<HibernateAppEntry>, String>),
+    HibernateApplyDone {
+        restrict: bool,
+        count: usize,
+        skipped: usize,
+        dry_run: bool,
+    },
+    HealthScanDone(Result<ThermalHealthReport, String>),
+    JunkScanDone(Result<JunkScanReport, String>),
+    JunkCleanDone {
+        cleaned: usize,
+        freed_bytes: u64,
+        dry_run: bool,
+    },
     LogLine(String),
 }
 
 pub struct ColkeApp {
     pub active_tab: ActiveTab,
+    pub phone_stage_mode: PhoneStageMode,
+    pub setup_brand: SetupBrand,
+    pub remote: RemoteController,
+    pub show_scrcpy_modal: bool,
     pub settings: AppSettings,
     pub adb: AdbClient,
     pub adb_path_input: String,
@@ -292,8 +552,24 @@ pub struct ColkeApp {
     pub show_import_backup_bar: bool,
     pub import_backup_path: String,
 
-    // Tools tab state (Cache / Memory / Large Media Cleaner)
+    // Tools tab state (Boost / Hibernate / Health / Cache / Memory / Media / Deep Junk)
     pub tools_subtab: ToolsSubTab,
+    pub tune_state: Option<DeviceTuneState>,
+    pub tune_auto_scanned: bool,
+    pub custom_dns_input: String,
+    pub art_boost_progress: Option<(usize, usize, String)>,
+    pub last_art_boost: Option<ArtBoostSummary>,
+    pub hibernate_apps: Vec<HibernateAppEntry>,
+    pub hibernate_auto_scanned: bool,
+    pub hibernate_filter: HibernateFilter,
+    pub hibernate_search: String,
+    pub selected_hibernate_pkgs: BTreeSet<String>,
+    pub health_report: Option<ThermalHealthReport>,
+    pub health_auto_scanned: bool,
+    pub health_auto_refresh: bool,
+    pub last_health_poll: Instant,
+    pub junk_report: Option<JunkScanReport>,
+    pub selected_junk_paths: BTreeSet<String>,
     pub cache_report: Option<CacheScanReport>,
     pub cache_auto_scanned: bool,
     pub selected_cache_paths: BTreeSet<String>,
@@ -368,6 +644,10 @@ impl ColkeApp {
 
         let mut app = Self {
             active_tab: ActiveTab::DeviceCheck,
+            phone_stage_mode: PhoneStageMode::DeviceInfo,
+            setup_brand: SetupBrand::Xiaomi,
+            remote: RemoteController::new(),
+            show_scrcpy_modal: false,
             settings,
             adb,
             adb_path_input,
@@ -379,7 +659,7 @@ impl ColkeApp {
             uad_db,
             hide_overlays_and_apex: true,
             dry_run: false,
-            wizard_expanded: true,
+            wizard_expanded: false,
             wizard_focused_step: None,
             wizard_preset_id: String::new(),
             show_wireless_modal: false,
@@ -401,7 +681,23 @@ impl ColkeApp {
             selected_history_serial: None,
             show_import_backup_bar: false,
             import_backup_path: String::new(),
-            tools_subtab: ToolsSubTab::Cache,
+            tools_subtab: ToolsSubTab::Boost,
+            tune_state: None,
+            tune_auto_scanned: false,
+            custom_dns_input: String::new(),
+            art_boost_progress: None,
+            last_art_boost: None,
+            hibernate_apps: Vec::new(),
+            hibernate_auto_scanned: false,
+            hibernate_filter: HibernateFilter::All,
+            hibernate_search: String::new(),
+            selected_hibernate_pkgs: BTreeSet::new(),
+            health_report: None,
+            health_auto_scanned: false,
+            health_auto_refresh: false,
+            last_health_poll: Instant::now(),
+            junk_report: None,
+            selected_junk_paths: BTreeSet::new(),
             cache_report: None,
             cache_auto_scanned: false,
             selected_cache_paths: BTreeSet::new(),
@@ -1779,6 +2075,17 @@ impl ColkeApp {
                     self.active_device_info = device_info.map(|b| *b);
                     let next_serial = self.active_device_info.as_ref().map(|d| d.serial.clone());
                     if prev_serial != next_serial {
+                        self.tune_state = None;
+                        self.tune_auto_scanned = false;
+                        self.art_boost_progress = None;
+                        self.last_art_boost = None;
+                        self.hibernate_apps.clear();
+                        self.hibernate_auto_scanned = false;
+                        self.selected_hibernate_pkgs.clear();
+                        self.health_report = None;
+                        self.health_auto_scanned = false;
+                        self.junk_report = None;
+                        self.selected_junk_paths.clear();
                         self.cache_report = None;
                         self.cache_auto_scanned = false;
                         self.selected_cache_paths.clear();
@@ -2396,7 +2703,622 @@ impl ColkeApp {
                         }
                     }
                 }
+                WorkerEvent::ScreenshotSaved(res) => match res {
+                    Ok(path) => {
+                        let msg = format!(
+                            "{}: {}",
+                            tr(
+                                self.settings.language,
+                                "Screenshot tersimpan",
+                                "Screenshot saved"
+                            ),
+                            path.file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("screenshot.png")
+                        );
+                        self.log(format!("Saved phone screenshot to {}", path.display()));
+                        reveal_in_file_manager(&path, true);
+                        self.toast = Some((msg, c.green));
+                    }
+                    Err(e) => {
+                        self.log(format!("Screenshot failed: {e}"));
+                        self.toast = Some((e, c.red));
+                    }
+                },
+                WorkerEvent::TuneStateDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(st) => {
+                            if st.private_dns_mode == "hostname"
+                                && !st.private_dns_specifier.is_empty()
+                            {
+                                self.custom_dns_input = st.private_dns_specifier.clone();
+                            }
+                            self.tune_state = Some(st);
+                        }
+                        Err(e) => {
+                            self.log(format!("Tune scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::TuneApplied(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(msg) => {
+                            self.log(format!("Quick Tune-Up: {msg}"));
+                            self.toast = Some((msg, c.green));
+                            self.trigger_scan_tune_state();
+                        }
+                        Err(e) => {
+                            self.log(format!("Quick Tune-Up failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::ArtBoostProgress(done, total, pkg) => {
+                    self.busy_message = Some(format!("ART Boost {done}/{total}..."));
+                    self.art_boost_progress = Some((done, total, pkg));
+                }
+                WorkerEvent::ArtBoostDone(res) => {
+                    self.busy_message = None;
+                    self.art_boost_progress = None;
+                    match res {
+                        Ok(sum) => {
+                            let msg = format!("{}: {}", sum.mode_label, sum.detail);
+                            self.log(msg.clone());
+                            if !sum.dry_run {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "feature",
+                                    severity: "info",
+                                    category: "tools",
+                                    error_code: String::new(),
+                                    title: "Completed ART App Booster session".into(),
+                                    message: msg.clone(),
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["feature".into(), "art-booster".into()],
+                                    payload: Some(json!({
+                                        "feature": "art_booster",
+                                        "mode": sum.mode_label,
+                                        "succeeded": sum.succeeded,
+                                        "failed": sum.failed,
+                                        "duration_ms": sum.duration_ms,
+                                    })),
+                                });
+                            }
+                            self.last_art_boost = Some(sum);
+                            self.toast = Some((msg, c.green));
+                        }
+                        Err(e) => {
+                            self.log(format!("ART Boost failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::HibernateScanDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(list) => {
+                            self.log(format!(
+                                "Hibernate scan done: {} apps inspected.",
+                                list.len()
+                            ));
+                            self.hibernate_apps = list;
+                        }
+                        Err(e) => {
+                            self.log(format!("Hibernate scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::HibernateApplyDone {
+                    restrict,
+                    count,
+                    skipped,
+                    dry_run,
+                } => {
+                    self.busy_message = None;
+                    let action_lbl = if restrict {
+                        tr(self.settings.language, "di-hibernate", "hibernated")
+                    } else {
+                        tr(self.settings.language, "dipulihkan normal", "restored")
+                    };
+                    let mut msg = format!(
+                        "{count} aplikasi {action_lbl}{}",
+                        if dry_run { " [DRY RUN]" } else { "" }
+                    );
+                    if skipped > 0 {
+                        msg.push_str(&format!(" ({skipped} dilindungi dilewati)"));
+                    }
+                    self.log(msg.clone());
+                    self.toast = Some((msg, c.green));
+                    if !dry_run {
+                        self.selected_hibernate_pkgs.clear();
+                        self.trigger_scan_hibernate();
+                    }
+                }
+                WorkerEvent::HealthScanDone(res) => {
+                    self.busy_message = None;
+                    self.last_health_poll = Instant::now();
+                    match res {
+                        Ok(rep) => {
+                            self.health_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.log(format!("Health scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::JunkScanDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(rep) => {
+                            self.log(format!(
+                                "Deep junk scan: {} items ({}).",
+                                rep.items.len(),
+                                format_bytes(rep.total_bytes)
+                            ));
+                            self.junk_report = Some(rep);
+                            self.selected_junk_paths.clear();
+                        }
+                        Err(e) => {
+                            self.log(format!("Deep junk scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::JunkCleanDone {
+                    cleaned,
+                    freed_bytes,
+                    dry_run,
+                } => {
+                    self.busy_message = None;
+                    let msg = format!(
+                        "{cleaned} item sampah dibersihkan{} (~{})",
+                        if dry_run { " [DRY RUN]" } else { "" },
+                        format_bytes(freed_bytes)
+                    );
+                    self.log(msg.clone());
+                    self.toast = Some((msg, c.green));
+                    if !dry_run && cleaned > 0 {
+                        self.selected_junk_paths.clear();
+                        self.trigger_scan_deep_junk();
+                    }
+                }
             }
+        }
+    }
+
+    // ==================== PERFORMANCE SUITE WORKERS ====================
+
+    pub fn trigger_scan_tune_state(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Reading animation & DNS settings...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::scan_tune_state(&adb, &serial);
+            let _ = tx.send(WorkerEvent::TuneStateDone(res));
+        });
+    }
+
+    pub fn trigger_apply_animation_scale(&mut self, scale: f32) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!("Setting animation scale {scale:.2}x..."));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::apply_animation_scale(&adb, &serial, scale, dry_run);
+            let _ = tx.send(WorkerEvent::TuneApplied(res));
+        });
+    }
+
+    pub fn trigger_apply_private_dns(&mut self, mode: &str, specifier: Option<&str>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        let mode_s = mode.to_string();
+        let spec_s = specifier.map(str::to_string);
+        self.busy_message = Some("Updating Private DNS...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::apply_private_dns(&adb, &serial, &mode_s, spec_s.as_deref(), dry_run);
+            let _ = tx.send(WorkerEvent::TuneApplied(res));
+        });
+    }
+
+    pub fn trigger_art_boost_fast(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let mut candidates: Vec<&PackageEntry> = self
+            .packages
+            .iter()
+            .filter(|p| p.is_installed_u0 && !p.is_disabled && !p.is_system)
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.launch_count
+                .cmp(&a.launch_count)
+                .then_with(|| b.apk_size_bytes.cmp(&a.apk_size_bytes))
+        });
+        let target_pkgs: Vec<String> = candidates
+            .into_iter()
+            .take(25)
+            .map(|p| p.package_name.clone())
+            .collect();
+        if target_pkgs.is_empty() {
+            let c = self.colors();
+            self.toast = Some((
+                tr(
+                    self.settings.language,
+                    "Tidak ada aplikasi user terindeks — coba Scan Ulang HP dulu.",
+                    "No user apps indexed — try Rescan Device first.",
+                )
+                .into(),
+                c.amber,
+            ));
+            return;
+        }
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!("ART Boost 0/{}...", target_pkgs.len()));
+        self.art_boost_progress = Some((0, target_pkgs.len(), String::new()));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let res = perf::run_art_boost_fast(
+                &adb,
+                &serial,
+                &target_pkgs,
+                dry_run,
+                move |done, total, pkg| {
+                    let _ =
+                        tx_prog.send(WorkerEvent::ArtBoostProgress(done, total, pkg.to_string()));
+                },
+            );
+            let _ = tx.send(WorkerEvent::ArtBoostDone(res));
+        });
+    }
+
+    pub fn trigger_art_bg_dexopt(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some("Running ART bg-dexopt-job...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "-> cmd package bg-dexopt-job{}",
+                if dry_run { " [DRY RUN]" } else { "" }
+            )));
+            let res = perf::run_art_bg_dexopt(&adb, &serial, dry_run);
+            let _ = tx.send(WorkerEvent::ArtBoostDone(res));
+        });
+    }
+
+    pub fn trigger_scan_hibernate(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Inspecting background app policies...".into());
+        let adb = self.adb.clone();
+        let pkgs = self.packages.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::scan_hibernate_apps(&adb, &serial, &pkgs);
+            let _ = tx.send(WorkerEvent::HibernateScanDone(res));
+        });
+    }
+
+    pub fn trigger_set_hibernate(&mut self, packages: Vec<String>, restrict: bool) {
+        if self.is_busy() || packages.is_empty() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let dry_run = self.dry_run;
+        self.busy_message = Some(if restrict {
+            format!("Hibernating {} apps...", packages.len())
+        } else {
+            format!("Restoring {} apps...", packages.len())
+        });
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            match perf::set_packages_hibernate(&adb, &serial, &packages, restrict, dry_run) {
+                Ok((count, skipped)) => {
+                    let _ = tx.send(WorkerEvent::HibernateApplyDone {
+                        restrict,
+                        count,
+                        skipped,
+                        dry_run,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::LogLine(format!("Hibernate error: {e}")));
+                    let _ = tx.send(WorkerEvent::HibernateApplyDone {
+                        restrict,
+                        count: 0,
+                        skipped: 0,
+                        dry_run,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn trigger_scan_health(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Reading battery, thermal & CPU...".into());
+        let adb = self.adb.clone();
+        let pkgs = self.packages.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::scan_thermal_health(&adb, &serial, &pkgs);
+            let _ = tx.send(WorkerEvent::HealthScanDone(res));
+        });
+    }
+
+    pub fn trigger_scan_deep_junk(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Scanning leftover APKs & orphan junk...".into());
+        let adb = self.adb.clone();
+        let pkgs = self.packages.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = perf::scan_deep_junk(&adb, &serial, &pkgs);
+            let _ = tx.send(WorkerEvent::JunkScanDone(res));
+        });
+    }
+
+    pub fn trigger_clean_selected_junk(&mut self) {
+        if self.is_busy() || self.selected_junk_paths.is_empty() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let Some(rep) = &self.junk_report else {
+            return;
+        };
+        let targets: Vec<_> = rep
+            .items
+            .iter()
+            .filter(|i| self.selected_junk_paths.contains(&i.path))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!("Cleaning {} junk items...", targets.len()));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(
+            move || match perf::clean_junk_entries(&adb, &serial, &targets, dry_run) {
+                Ok((cleaned, freed_bytes)) => {
+                    let _ = tx.send(WorkerEvent::JunkCleanDone {
+                        cleaned,
+                        freed_bytes,
+                        dry_run,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::LogLine(format!("Junk clean error: {e}")));
+                    let _ = tx.send(WorkerEvent::JunkCleanDone {
+                        cleaned: 0,
+                        freed_bytes: 0,
+                        dry_run,
+                    });
+                }
+            },
+        );
+    }
+
+    pub fn trigger_launch_scrcpy(&mut self) {
+        self.remote.refresh_scrcpy();
+        let c = self.colors();
+        let Some(scrcpy_bin) = self.remote.scrcpy_binary.clone() else {
+            self.show_scrcpy_modal = true;
+            return;
+        };
+        let Some(serial) = self.selected_serial.clone() else {
+            self.toast = Some((
+                tr(
+                    self.settings.language,
+                    "Hubungkan HP terlebih dahulu sebelum menjalankan scrcpy.",
+                    "Connect an Android phone first before launching scrcpy.",
+                )
+                .into(),
+                c.amber,
+            ));
+            return;
+        };
+        let title = self
+            .active_device_info
+            .as_ref()
+            .map(|d| d.friendly_title())
+            .unwrap_or_else(|| serial.clone());
+        match launch_scrcpy(&scrcpy_bin, &self.adb.binary, &serial, &title) {
+            Ok(msg) => {
+                self.log(format!("Launched scrcpy ({scrcpy_bin}) for {title}"));
+                self.toast = Some((msg, c.green));
+            }
+            Err(e) => {
+                self.log(format!("Failed to launch scrcpy: {e}"));
+                self.toast = Some((e, c.red));
+            }
+        }
+    }
+
+    pub fn trigger_save_screenshot(&mut self) {
+        let Some(serial) = self.selected_serial.clone() else {
+            return;
+        };
+        let adb_bin = self.adb.binary.clone();
+        let label = self
+            .active_device_info
+            .as_ref()
+            .map(|d| d.friendly_title())
+            .unwrap_or_else(|| "android".into());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = save_device_screenshot(&adb_bin, &serial, &label);
+            let _ = tx.send(WorkerEvent::ScreenshotSaved(res));
+        });
+    }
+
+    fn render_scrcpy_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        if !self.show_scrcpy_modal {
+            return;
+        }
+        let c = self.colors();
+        let lang = self.settings.language;
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut close = false;
+        let mut launch_now = false;
+        egui::Window::new(tr(
+            lang,
+            "Pasang scrcpy untuk Remote 60fps",
+            "Install scrcpy for 60fps Remote",
+        ))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "ColkeApp sudah memiliki built-in ADB Live Remote (klik & drag langsung di preview kiri tanpa instalasi tambahan). Jika Anda ingin mirror 60fps ultra-halus dengan audio, pasang scrcpy:",
+                    "ColkeApp already includes built-in ADB Live Remote (click & drag directly on the left phone preview with zero setup). For ultra-smooth 60fps mirroring + audio, install scrcpy:",
+                ))
+                .size(12.5)
+                .color(c.text_secondary),
+            );
+            ui.add_space(10.0);
+
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Windows (Winget / Scoop):").strong().size(12.0));
+                    ui.label(
+                        RichText::new("winget install Genymobile.scrcpy")
+                            .monospace()
+                            .size(11.5)
+                            .color(c.accent),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("macOS (Homebrew):").strong().size(12.0));
+                    ui.label(
+                        RichText::new("brew install scrcpy")
+                            .monospace()
+                            .size(11.5)
+                            .color(c.accent),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Linux (Ubuntu/Debian):").strong().size(12.0));
+                    ui.label(
+                        RichText::new("sudo apt install scrcpy")
+                            .monospace()
+                            .size(11.5)
+                            .color(c.accent),
+                    );
+                });
+
+            ui.add_space(8.0);
+            ui.hyperlink_to(
+                RichText::new("GitHub Releases: Genymobile/scrcpy →")
+                    .size(12.0)
+                    .color(c.accent),
+                "https://github.com/Genymobile/scrcpy/releases",
+            );
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                if ui
+                    .button(tr(lang, "Cek Ulang scrcpy", "Re-detect scrcpy"))
+                    .clicked()
+                {
+                    self.remote.refresh_scrcpy();
+                    if self.remote.scrcpy_binary.is_some() {
+                        launch_now = true;
+                        close = true;
+                    }
+                }
+                if let Some(p) = &self.remote.scrcpy_binary {
+                    badge(ui, p, c.green, c.green_bg);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary_button(
+                        ui,
+                        &c,
+                        tr(lang, "Pakai Built-in Live Remote", "Use Built-in Live Remote"),
+                        self.selected_serial.is_some(),
+                        c.accent_btn,
+                    )
+                    .clicked()
+                    {
+                        self.phone_stage_mode = PhoneStageMode::LiveRemote;
+                        close = true;
+                    }
+                    if ui.button(tr(lang, "Tutup", "Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+
+        if close {
+            self.show_scrcpy_modal = false;
+        }
+        if launch_now {
+            self.trigger_launch_scrcpy();
         }
     }
 
@@ -3680,30 +4602,46 @@ impl eframe::App for ColkeApp {
         self.maybe_poll_github_updates(ui.ctx());
         if self.is_busy() {
             ui.ctx().request_repaint();
+        } else {
+            // Keep bottom-right live status clock ticking smoothly every second.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
 
         let c = self.colors();
         let lang = self.settings.language;
+        let active_pkg_n = self.packages.iter().filter(|p| p.is_installed_u0).count();
+        let busy = self.is_busy();
 
-        // Top Chrome Bar
+        // 1. TOP MENU BAR (Reference-style clean studio header: Brand | Primary Menu | Utility Icons)
         egui::Panel::top("colke_top_bar")
             .frame(
                 Frame::new()
                     .fill(c.bg_chrome)
                     .stroke(Stroke::new(1.0, c.border))
-                    .inner_margin(Margin::symmetric(14, 8)),
+                    .inner_margin(Margin::symmetric(14, 7)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    brand_emblem(ui, &c, 26.0);
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("ColkeApp").size(16.5).strong().color(c.text));
-                    badge(ui, &format!("v{APP_VERSION}"), c.accent, c.blue_bg);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Brand lockup (`Colke` + amber `App` + version tag)
+                    brand_emblem(ui, &c, 24.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new("Colke").size(15.5).strong().color(c.text));
+                        ui.label(RichText::new("App").size(15.5).strong().color(c.amber));
+                    });
+                    ui.label(
+                        RichText::new(format!("v{APP_VERSION}"))
+                            .monospace()
+                            .size(10.5)
+                            .color(c.muted),
+                    );
 
                     if let Some(upd) = self.available_update().cloned() {
                         let upd_btn = egui::Button::new(
-                            RichText::new(format!("Update {} ↑", upd.latest_tag))
-                                .size(11.0)
+                            RichText::new(format!("↑ {}", upd.latest_tag))
+                                .size(10.5)
                                 .strong()
                                 .color(c.amber),
                         )
@@ -3714,8 +4652,8 @@ impl eframe::App for ColkeApp {
                             .add(upd_btn)
                             .on_hover_text(tr(
                                 lang,
-                                "Versi baru ColkeApp tersedia di GitHub — klik untuk melihat & mengunduh.",
-                                "New ColkeApp release available on GitHub — click to view & download.",
+                                "Versi baru ColkeApp tersedia di GitHub — klik untuk update.",
+                                "New ColkeApp release available on GitHub — click to update.",
                             ))
                             .clicked()
                         {
@@ -3723,142 +4661,314 @@ impl eframe::App for ColkeApp {
                         }
                     }
 
+                    ui.add_space(4.0);
                     ui.separator();
+                    ui.add_space(2.0);
 
-                    let selected_text = self
-                        .selected_serial
-                        .as_deref()
-                        .and_then(|s| self.devices.iter().find(|d| d.serial == s))
-                        .map(|d| d.display_name())
-                        .unwrap_or_else(|| {
-                            tr(lang, "Tidak ada HP terhubung", "No device connected").to_string()
-                        });
-
-                    let dot_color = match self.active_device_info.as_ref().map(|d| d.compatibility)
-                    {
-                        Some(crate::models::CompatibilityStatus::Supported) => c.green,
-                        Some(crate::models::CompatibilityStatus::Partial) => c.amber,
-                        Some(crate::models::CompatibilityStatus::Unsupported) => c.red,
-                        None => c.muted,
-                    };
-                    status_dot(ui, dot_color, 3.5);
-
-                    let mut changed_serial = None;
-                    egui::ComboBox::from_id_salt("device_selector_v1")
-                        .width(230.0)
-                        .selected_text(selected_text)
-                        .show_ui(ui, |ui| {
-                            if self.devices.is_empty() {
-                                ui.label(tr(lang, "Belum ada perangkat ADB", "No ADB devices"));
-                            } else {
-                                for dev in &self.devices {
-                                    let sel = self.selected_serial.as_deref() == Some(&dev.serial);
-                                    if ui.selectable_label(sel, dev.display_name()).clicked() {
-                                        changed_serial = Some(dev.serial.clone());
-                                    }
-                                }
-                            }
-                        });
-                    if let Some(new_ser) = changed_serial {
-                        self.selected_serial = Some(new_ser);
-                        self.wizard_focused_step = None;
-                        self.trigger_full_refresh();
-                    }
-
-                    if let Some(info) = &self.active_device_info {
-                        let (fg, bg, _) = compat_colors(&c, info.compatibility);
-                        let short = match info.compatibility {
-                            crate::models::CompatibilityStatus::Supported => "SUPPORTED",
-                            crate::models::CompatibilityStatus::Partial => "PARTIAL",
-                            crate::models::CompatibilityStatus::Unsupported => "NOT READY",
-                        };
-                        badge(ui, short, fg, bg);
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Theme switcher (Dark / Light)
-                        let theme_lbl = if self.settings.dark_mode {
-                            "Dark"
+                    // Primary horizontal navigation menu items
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::DeviceCheck,
+                        tr(lang, "Device", "Device"),
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::Presets,
+                        tr(lang, "Presets", "Presets"),
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::Packages,
+                        tr(lang, "Packages", "Packages"),
+                        if active_pkg_n > 0 {
+                            Some(active_pkg_n.to_string())
                         } else {
-                            "Light"
-                        };
-                        if ui
-                            .button(theme_lbl)
-                            .on_hover_text(tr(
+                            None
+                        },
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::Tools,
+                        "Tools",
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::History,
+                        "History",
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
+                        ActiveTab::About,
+                        tr(lang, "What's New", "What's New"),
+                        None,
+                    );
+
+                    // Log drawer toggle link
+                    if top_menu_toggle(ui, &c, "Log", self.show_console) {
+                        self.show_console = !self.show_console;
+                    }
+
+                    // Right compact utility icon-label actions (matching reference toolbar)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::Bolt,
+                            tr(lang, "Rescan", "Rescan"),
+                            c.red,
+                            !busy,
+                            tr(
                                 lang,
-                                "Ganti tema Dark / Light",
-                                "Toggle Dark / Light theme",
-                            ))
-                            .clicked()
-                        {
+                                "Pindai ulang ADB & daftar paket HP",
+                                "Rescan ADB & device packages",
+                            ),
+                        ) {
+                            self.trigger_full_refresh();
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::InfoSpark,
+                            "Bug",
+                            c.amber,
+                            true,
+                            tr(
+                                lang,
+                                "Lapor bug / saran fitur ke Metri",
+                                "Report bug / feedback to Metri",
+                            ),
+                        ) {
+                            self.show_bug_report_modal = true;
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::HistoryClock,
+                            "Sync",
+                            c.text_secondary,
+                            !busy,
+                            tr(
+                                lang,
+                                "Sinkron database paket UAD-ng",
+                                "Sync UAD-ng community package DB",
+                            ),
+                        ) {
+                            self.trigger_sync_uad();
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::Smartphone,
+                            "Wi-Fi",
+                            c.text_secondary,
+                            true,
+                            tr(
+                                lang,
+                                "Hubungkan HP via Wireless ADB",
+                                "Connect phone over Wireless ADB",
+                            ),
+                        ) {
+                            self.show_wireless_modal = true;
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::Boxes,
+                            self.settings.language.code(),
+                            c.text_secondary,
+                            true,
+                            "Switch Language (ID / EN)",
+                        ) {
+                            self.settings.language = self.settings.language.toggle();
+                            self.persist_settings();
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::ShieldCheck,
+                            if self.settings.dark_mode {
+                                "Dark"
+                            } else {
+                                "Style"
+                            },
+                            c.accent,
+                            true,
+                            tr(
+                                lang,
+                                "Ganti tema Sage Light / Forest Dark",
+                                "Toggle Sage Light / Forest Dark theme",
+                            ),
+                        ) {
                             self.settings.dark_mode = !self.settings.dark_mode;
                             apply_pro_theme(ui.ctx(), self.settings.dark_mode);
                             self.persist_settings();
                         }
 
-                        // Language switcher (ID / EN)
-                        if ui
-                            .button(self.settings.language.code())
-                            .on_hover_text("Switch Language (Indonesia / English)")
-                            .clicked()
-                        {
-                            self.settings.language = self.settings.language.toggle();
-                            self.persist_settings();
-                        }
-
-                        if ui
-                            .button(if self.show_console {
-                                tr(lang, "Tutup Log", "Hide Log")
-                            } else {
-                                "Console"
-                            })
-                            .clicked()
-                        {
-                            self.show_console = !self.show_console;
-                        }
-
-                        if ui.button("Wi-Fi ADB").clicked() {
-                            self.show_wireless_modal = true;
-                        }
-
-                        if ui
-                            .button(tr(lang, "Lapor Bug", "Report Bug"))
-                            .on_hover_text(tr(
-                                lang,
-                                "Kirim laporan bug atau saran langsung ke Metri Bug Tracker (anonim).",
-                                "Send a bug report or feedback directly to Metri Bug Tracker (anonymous).",
-                            ))
-                            .clicked()
-                        {
-                            self.show_bug_report_modal = true;
-                        }
-
-                        if ui
-                            .add_enabled(!self.is_busy(), egui::Button::new("Refresh"))
-                            .clicked()
-                        {
-                            self.trigger_full_refresh();
-                        }
-
                         if let Some(msg) = &self.busy_message {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(msg).size(11.0).color(c.accent));
                             ui.spinner();
-                            ui.label(RichText::new(msg).size(11.5).color(c.accent));
                         }
                     });
                 });
             });
 
-        // Bottom Console Drawer
+        // 2. BOTTOM STATUS BAR (Reference-style strip: Device | ADB | Quick Toggles | Live Clock)
+        egui::Panel::bottom("colke_status_bar")
+            .exact_size(32.0)
+            .frame(
+                Frame::new()
+                    .fill(c.bg_chrome)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .inner_margin(Margin::symmetric(14, 4)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    // Left status: Device + ADB + UAD summary
+                    let (dot_col, dev_status) = match &self.active_device_info {
+                        Some(info)
+                            if info.connection_state
+                                == crate::models::AdbConnectionState::Device =>
+                        {
+                            (c.green, format!("DEVICE: {}", info.friendly_title()))
+                        }
+                        Some(info)
+                            if info.connection_state
+                                == crate::models::AdbConnectionState::Unauthorized =>
+                        {
+                            (c.amber, "DEVICE: UNAUTHORIZED".into())
+                        }
+                        _ => (c.amber, "STATUS: STANDBY".into()),
+                    };
+                    status_dot(ui, dot_col, 3.0);
+                    ui.label(RichText::new(dev_status).monospace().size(11.0).strong());
+
+                    ui.separator();
+
+                    let adb_ok = !self.adb_version_text.starts_with("Error:")
+                        && !self.adb_version_text.starts_with("Checking");
+                    let adb_chip = egui::Button::new(
+                        RichText::new(if adb_ok { "ADB READY" } else { "ADB MISSING" })
+                            .monospace()
+                            .size(10.0)
+                            .strong()
+                            .color(if adb_ok { c.green } else { c.red }),
+                    )
+                    .fill(if adb_ok { c.green_bg } else { c.red_bg })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if adb_ok { c.green_border } else { c.red_border },
+                    ))
+                    .corner_radius(CornerRadius::same(4));
+                    if ui
+                        .add(adb_chip)
+                        .on_hover_text(&self.adb_version_text)
+                        .clicked()
+                    {
+                        if adb_ok {
+                            self.trigger_full_refresh();
+                        } else {
+                            self.trigger_download_adb();
+                        }
+                    }
+
+                    if active_pkg_n > 0 {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("PKGS: {active_pkg_n}"))
+                                .monospace()
+                                .size(10.5)
+                                .color(c.muted),
+                        );
+                    }
+                    if !self.uad_db.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("UAD: {}", self.uad_db.len()))
+                                .monospace()
+                                .size(10.5)
+                                .color(c.muted),
+                        );
+                    }
+
+                    // Right side: Live clock + Reference-style ON/OFF quick toggle pills
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+
+                        let now_str = Local::now().format("%d %B %Y, %H:%M:%S").to_string();
+                        ui.label(
+                            RichText::new(now_str)
+                                .monospace()
+                                .size(11.0)
+                                .color(c.text_secondary),
+                        );
+                        ui.separator();
+
+                        if bottom_toggle_chip(
+                            ui,
+                            &c,
+                            "Backup APK",
+                            self.settings.auto_backup_apk,
+                            false,
+                        ) {
+                            self.settings.auto_backup_apk = !self.settings.auto_backup_apk;
+                            self.persist_settings();
+                        }
+
+                        if bottom_toggle_chip(ui, &c, "Dry Run", self.dry_run, true) {
+                            self.dry_run = !self.dry_run;
+                        }
+
+                        if bottom_toggle_chip(
+                            ui,
+                            &c,
+                            "Watch USB",
+                            self.settings.auto_watch_usb,
+                            false,
+                        ) {
+                            self.settings.auto_watch_usb = !self.settings.auto_watch_usb;
+                            self.persist_settings();
+                        }
+                    });
+                });
+            });
+
+        // 3. OPTIONAL RESIZABLE ADB LOG DRAWER (right above bottom status bar when `Log` toggled)
         if self.show_console {
             egui::Panel::bottom("colke_console_panel")
                 .resizable(true)
-                .default_size(144.0)
+                .default_size(138.0)
                 .frame(
                     Frame::new()
                         .fill(if c.dark {
-                            Color32::from_rgb(10, 13, 19)
+                            Color32::from_rgb(12, 20, 17)
                         } else {
-                            Color32::from_rgb(236, 240, 246)
+                            Color32::from_rgb(236, 243, 238)
                         })
                         .stroke(Stroke::new(1.0, c.border))
                         .inner_margin(Margin::same(10)),
@@ -3866,12 +4976,15 @@ impl eframe::App for ColkeApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("ADB ACTIVITY CONSOLE")
+                            RichText::new("ADB ACTIVITY LOG")
                                 .size(11.0)
                                 .strong()
                                 .color(c.accent),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").clicked() {
+                                self.show_console = false;
+                            }
                             if ui.small_button("Clear").clicked() {
                                 self.logs.clear();
                             }
@@ -3889,183 +5002,39 @@ impl eframe::App for ColkeApp {
                 });
         }
 
-        // Left Navigation Sidebar
-        egui::Panel::left("colke_sidebar")
+        // 4. LEFT PERSISTENT PHONE PREVIEW + ANIMATED USB CABLE + LIVE REMOTE STAGE
+        egui::Panel::left("colke_phone_stage")
             .resizable(false)
-            .exact_size(204.0)
+            .exact_size(304.0)
             .frame(
                 Frame::new()
-                    .fill(c.bg_chrome)
+                    .fill(c.bg_canvas)
                     .stroke(Stroke::new(1.0, c.border))
-                    .inner_margin(Margin::same(12)),
+                    .inner_margin(Margin::symmetric(16, 12)),
             )
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(tr(lang, "NAVIGASI", "NAVIGATION"))
-                        .size(10.5)
-                        .strong()
-                        .color(c.muted),
-                );
-                ui.add_space(8.0);
-
-                let active_pkg_n = self.packages.iter().filter(|p| p.is_installed_u0).count();
-                let preset_n = self.recommended_presets_for_active_device().len();
-                let hist_n = self.history.devices.len();
-
-                let dev_badge = match self.active_device_info.as_ref().map(|d| d.compatibility) {
-                    Some(crate::models::CompatibilityStatus::Supported) => Some(("OK", c.green)),
-                    Some(crate::models::CompatibilityStatus::Partial) => Some(("!", c.amber)),
-                    Some(crate::models::CompatibilityStatus::Unsupported) => Some(("✕", c.red)),
-                    None => None,
-                };
-
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::DeviceCheck,
-                    ToolIconKind::ShieldCheck,
-                    tr(lang, "Device Check", "Device Check"),
-                    dev_badge.map(|(t, col)| (t.to_string(), col)),
-                );
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::Presets,
-                    ToolIconKind::Bolt,
-                    "Quick Presets",
-                    Some((preset_n.to_string(), c.accent)),
-                );
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::Packages,
-                    ToolIconKind::Boxes,
-                    "Packages",
-                    if active_pkg_n > 0 {
-                        Some((active_pkg_n.to_string(), c.muted))
-                    } else {
-                        None
-                    },
-                );
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::History,
-                    ToolIconKind::HistoryClock,
-                    "History",
-                    if hist_n > 0 {
-                        Some((hist_n.to_string(), c.muted))
-                    } else {
-                        None
-                    },
-                );
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::Tools,
-                    ToolIconKind::Cache,
-                    "Tools",
-                    Some(("3".to_string(), c.green)),
-                );
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                let about_badge = if self.available_update().is_some() {
-                    Some(("UPDATE".to_string(), c.amber))
-                } else {
-                    Some((format!("v{APP_VERSION}"), c.accent))
-                };
-                nav_item(
-                    ui,
-                    &c,
-                    &mut self.active_tab,
-                    ActiveTab::About,
-                    ToolIconKind::InfoSpark,
-                    tr(lang, "About & Info", "About & Info"),
-                    about_badge,
-                );
-
-                // Anchored bottom status card
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    Frame::new()
-                        .fill(c.bg_card_alt)
-                        .stroke(Stroke::new(1.0, c.border))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if let Some(info) = &self.active_device_info {
-                                ui.horizontal(|ui| {
-                                    status_dot(ui, c.green, 3.0);
-                                    ui.label(
-                                        RichText::new(info.friendly_title()).strong().size(12.0),
-                                    );
-                                });
-                                ui.label(RichText::new(&info.os_display).size(10.5).color(c.muted));
-                                if let Some(st) = &info.storage {
-                                    ui.add_space(5.0);
-                                    let frac = (st.use_percent as f32 / 100.0).clamp(0.0, 1.0);
-                                    ui.add(
-                                        ProgressBar::new(frac)
-                                            .desired_height(6.0)
-                                            .corner_radius(CornerRadius::same(3)),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} / {} ({}%)",
-                                            st.used, st.size, st.use_percent
-                                        ))
-                                        .size(10.0)
-                                        .color(c.muted),
-                                    );
-                                }
-                            } else {
-                                ui.horizontal(|ui| {
-                                    status_dot(ui, c.muted, 3.0);
-                                    ui.label(
-                                        RichText::new(tr(lang, "Belum terhubung", "Not connected"))
-                                            .size(11.5)
-                                            .color(c.muted),
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(tr(
-                                        lang,
-                                        "Colok USB / Wi-Fi ADB",
-                                        "Plug USB / Wi-Fi ADB",
-                                    ))
-                                    .size(10.5)
-                                    .color(c.muted),
-                                );
-                            }
-                        });
-                });
+                phone_stage::render(self, ui);
             });
 
-        // Main Workspace
+        // 5. RIGHT MAIN CONTENT / DETAIL WORKSPACE
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(c.bg_canvas)
-                    .inner_margin(Margin::same(16)),
+                    .inner_margin(Margin::symmetric(22, 16)),
             )
             .show(ui, |ui| {
-                wizard_bar::render(self, ui);
-                ui.add_space(12.0);
+                // Optional Quick Debloat Wizard only when expanded on Presets tab
+                if self.active_tab == ActiveTab::Presets && self.wizard_expanded {
+                    wizard_bar::render(self, ui);
+                    ui.add_space(10.0);
+                }
 
                 // Automatic GitHub Update Notification Banner (dismissible per session or per version)
                 if let Some(upd) = self.available_update().cloned()
                     && !self.hide_update_banner_session
                     && self.settings.dismissed_update_tag.as_deref() != Some(upd.latest_tag.as_str())
                 {
-                    let busy = self.is_busy();
                     let mut dl_now: Option<(String, String)> = None;
                     let mut open_modal = false;
                     let mut skip_ver = false;
@@ -4077,7 +5046,7 @@ impl eframe::App for ColkeApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                tool_icon(ui, ToolIconKind::Bolt, 30.0, c.amber, c.bg_card, true);
+                                tool_icon(ui, ToolIconKind::Bolt, 28.0, c.amber, c.bg_card, true);
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
@@ -4090,7 +5059,7 @@ impl eframe::App for ColkeApp {
                                                 upd.current_version
                                             ))
                                             .strong()
-                                            .size(13.0),
+                                            .size(12.5),
                                         );
                                         if upd.asset_size_bytes > 0 {
                                             badge(
@@ -4124,11 +5093,6 @@ impl eframe::App for ColkeApp {
                                         }
                                         if ui
                                             .button(tr(lang, "Abaikan", "Skip"))
-                                            .on_hover_text(tr(
-                                                lang,
-                                                "Jangan tampilkan banner lagi untuk versi ini",
-                                                "Skip notification for this version",
-                                            ))
                                             .clicked()
                                         {
                                             skip_ver = true;
@@ -4140,8 +5104,8 @@ impl eframe::App for ColkeApp {
                                                     !busy,
                                                     egui::Button::new(tr(
                                                         lang,
-                                                        "Download Langsung",
-                                                        "Direct Download",
+                                                        "Download",
+                                                        "Download",
                                                     )),
                                                 )
                                                 .clicked()
@@ -4186,7 +5150,7 @@ impl eframe::App for ColkeApp {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 status_dot(ui, color, 3.0);
-                                ui.label(RichText::new(msg).color(color).strong().size(12.5));
+                                ui.label(RichText::new(msg).color(color).strong().size(12.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -4218,73 +5182,162 @@ impl eframe::App for ColkeApp {
         self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
         self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
         self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
+        self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
     }
 }
 
-fn nav_item(
+fn top_nav_item(
     ui: &mut egui::Ui,
     c: &ThemeColors,
     current: &mut ActiveTab,
     target: ActiveTab,
-    icon: ToolIconKind,
     label: &str,
-    right_badge: Option<(String, Color32)>,
+    count_badge: Option<String>,
 ) {
     let selected = *current == target;
-    let width = ui.available_width();
-    let height = 36.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-
+    let text = if let Some(b) = count_badge {
+        format!("{label} ({b})")
+    } else {
+        label.to_string()
+    };
+    let active_fill = if c.dark {
+        Color32::from_rgb(31, 82, 62)
+    } else {
+        Color32::from_rgb(30, 67, 53)
+    };
+    let btn = egui::Button::new(RichText::new(text).size(12.5).strong().color(if selected {
+        Color32::from_rgb(245, 251, 248)
+    } else {
+        c.text_secondary
+    }))
+    .fill(if selected {
+        active_fill
+    } else {
+        Color32::TRANSPARENT
+    })
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(6));
+    let resp = ui.add(btn);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
         *current = target;
     }
+}
 
-    let bg = if selected {
-        c.blue_bg
-    } else if resp.hovered() {
-        c.bg_hover
+fn top_menu_toggle(ui: &mut egui::Ui, c: &ThemeColors, label: &str, active: bool) -> bool {
+    let btn = egui::Button::new(RichText::new(label).size(12.5).strong().color(if active {
+        c.accent
+    } else {
+        c.text_secondary
+    }))
+    .fill(if active {
+        c.green_bg
     } else {
         Color32::TRANSPARENT
+    })
+    .stroke(if active {
+        Stroke::new(1.0, c.green_border)
+    } else {
+        Stroke::NONE
+    })
+    .corner_radius(CornerRadius::same(6));
+    let resp = ui.add(btn);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn top_util_btn(
+    ui: &mut egui::Ui,
+    c: &ThemeColors,
+    icon: ToolIconKind,
+    label: &str,
+    tint: Color32,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    let w = (label.len() as f32 * 6.2 + 16.0).clamp(40.0, 58.0);
+    let h = 32.0;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
     };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), sense);
+    let resp = resp.on_hover_text(tooltip);
 
-    if selected {
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 2.0, rect.top() + 7.0),
-            egui::vec2(3.0, height - 14.0),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), c.accent);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), c.bg_hover);
     }
 
-    let icon_col = if selected { c.accent } else { c.muted };
+    let col = if enabled { tint } else { c.muted };
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 21.0, rect.center().y),
-        egui::vec2(15.0, 15.0),
+        egui::pos2(rect.center().x, rect.top() + 10.0),
+        egui::vec2(13.0, 13.0),
     );
-    paint_mini_icon(painter, icon_rect, icon, icon_col);
+    paint_mini_icon(ui.painter(), icon_rect, icon, col);
 
-    let text_col = if selected { c.text } else { c.text_secondary };
-    painter.text(
-        egui::pos2(rect.left() + 36.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+    ui.painter().text(
+        egui::pos2(rect.center().x, rect.bottom() - 6.5),
+        egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(13.0),
-        text_col,
+        egui::FontId::proportional(9.8),
+        col,
     );
+    enabled && resp.clicked()
+}
 
-    if let Some((b_text, b_col)) = right_badge {
-        painter.text(
-            egui::pos2(rect.right() - 10.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            b_text,
-            egui::FontId::proportional(11.0),
-            b_col,
-        );
+fn bottom_toggle_chip(
+    ui: &mut egui::Ui,
+    c: &ThemeColors,
+    label: &str,
+    on: bool,
+    warn_when_on: bool,
+) -> bool {
+    let (box_col, txt_col) = if on {
+        if warn_when_on {
+            (c.amber, c.amber)
+        } else {
+            (
+                if c.dark {
+                    c.green
+                } else {
+                    Color32::from_rgb(30, 67, 53)
+                },
+                c.text,
+            )
+        }
+    } else {
+        (c.muted, c.muted)
+    };
+    let state_txt = if on { "ON" } else { "OFF" };
+    let mark = if on { "☑" } else { "☐" };
+    let resp = ui.add(
+        egui::Button::new(
+            RichText::new(format!("{mark} {label}: {state_txt}"))
+                .size(11.0)
+                .strong()
+                .color(txt_col),
+        )
+        .fill(if on && warn_when_on {
+            c.amber_bg
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(if on && warn_when_on {
+            Stroke::new(1.0, box_col)
+        } else {
+            Stroke::NONE
+        })
+        .corner_radius(CornerRadius::same(5)),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-
-    ui.add_space(3.0);
+    resp.clicked()
 }

@@ -6,10 +6,13 @@ use crate::models::{
     MediaFileEntry, MediaKind, format_bytes, format_epoch_date, format_relative_age,
 };
 use crate::ui::{
-    ThemeColors, ToolIconKind, badge, card_frame, primary_button, subtle_card_frame, tool_icon,
+    ThemeColors, ToolIconKind, badge, card_frame, perf_views, primary_button, section_kicker,
+    subtle_card_frame, tool_icon,
 };
 use chrono::Local;
-use egui::{Color32, CornerRadius, Frame, Margin, Pos2, ProgressBar, RichText, Stroke, Ui, Vec2};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Frame, Margin, ProgressBar, RichText, Stroke, Ui, Vec2,
+};
 use egui_extras::{Column, TableBuilder};
 use std::path::Path;
 
@@ -17,9 +20,21 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let c = app.colors();
     let lang = app.settings.language;
 
-    // Fast automatic background scan on first visit to Cache or Memory when device is connected
+    // Fast automatic background scan on first visit to live Tools sub-tabs when device is connected
     if app.active_device_info.is_some() && !app.is_busy() {
         match app.tools_subtab {
+            ToolsSubTab::Boost if !app.tune_auto_scanned => {
+                app.tune_auto_scanned = true;
+                app.trigger_scan_tune_state();
+            }
+            ToolsSubTab::Hibernate if !app.hibernate_auto_scanned => {
+                app.hibernate_auto_scanned = true;
+                app.trigger_scan_hibernate();
+            }
+            ToolsSubTab::Health if !app.health_auto_scanned => {
+                app.health_auto_scanned = true;
+                app.trigger_scan_health();
+            }
             ToolsSubTab::Cache if !app.cache_auto_scanned => {
                 app.cache_auto_scanned = true;
                 app.trigger_scan_caches();
@@ -35,28 +50,23 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     // Section Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr(
-                        lang,
-                        "Device Tools & Optimizer",
-                        "Device Tools & Optimizer",
-                    ))
-                    .size(19.0)
-                    .strong(),
-                );
-                badge(
-                    ui,
-                    tr(lang, "NON-ROOT • AMAN", "NON-ROOT • SAFE"),
-                    c.green,
-                    c.green_bg,
-                );
-            });
+            section_kicker(
+                ui,
+                &c,
+                "NON-ROOT",
+                tr(
+                    lang,
+                    "Performance Suite & Maintenance Android",
+                    "Android Performance Suite & Maintenance",
+                ),
+                c.accent_btn,
+            );
+            ui.add_space(3.0);
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Pilih utilitas pembersihan di bawah — memantau cache, RAM, dan file foto/video terbesar secara real-time via ADB.",
-                    "Select a maintenance utility below — inspect caches, live RAM, and largest photos/videos over ADB.",
+                    "Optimasi kecepatan UI, Private DNS, ART App Booster, App Hibernate, Thermal/CPU Health, Cache, RAM, Media & Deep Junk.",
+                    "UI speed tuning, Private DNS, ART App Booster, App Hibernate, Thermal/CPU Health, Cache, RAM, Media & Deep Junk.",
                 ))
                 .size(12.0)
                 .color(c.muted),
@@ -66,15 +76,15 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     ui.add_space(10.0);
 
-    // 3 Proportional Interactive Tool Deck Cards (replaces plain selector buttons!)
-    render_tool_deck_cards(app, ui, &c, lang);
+    // Compact 7-Tool Studio Navigation Strip (clean, proportional, zero wasted height!)
+    render_tools_studio_bar(app, ui, &c, lang);
 
     ui.add_space(12.0);
 
     if app.active_device_info.is_none() {
         card_frame(&c).show(ui, |ui| {
             ui.horizontal(|ui| {
-                tool_icon(ui, ToolIconKind::Cache, 40.0, c.muted, c.bg_card_alt, false);
+                tool_icon(ui, ToolIconKind::Bolt, 40.0, c.muted, c.bg_card_alt, false);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(
@@ -89,8 +99,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Sambungkan HP Android lewat USB / Wi-Fi ADB dan selesaikan Quick Debloat Wizard di atas untuk mengaktifkan semua fitur Tools.",
-                            "Connect an Android phone via USB / Wi-Fi ADB and finish the Quick Debloat Wizard above to unlock all Tools.",
+                            "Colok kabel USB atau sambungkan Wi-Fi ADB untuk mengaktifkan seluruh 7 utilitas performa & pembersihan.",
+                            "Plug USB cable or connect Wi-Fi ADB to unlock all 7 performance & maintenance utilities.",
                         ))
                         .size(12.0)
                         .color(c.text_secondary),
@@ -102,30 +112,38 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     }
 
     match app.tools_subtab {
+        ToolsSubTab::Boost => perf_views::render_boost_and_tune(app, ui, &c, lang),
+        ToolsSubTab::Hibernate => perf_views::render_hibernate(app, ui, &c, lang),
+        ToolsSubTab::Health => perf_views::render_health_monitor(app, ui, &c, lang),
         ToolsSubTab::Cache => render_cache_cleaner(app, ui, &c, lang),
         ToolsSubTab::Memory => render_memory_cleaner(app, ui, &c, lang),
         ToolsSubTab::Media => render_media_cleaner(app, ui, &c, lang),
+        ToolsSubTab::Junk => perf_views::render_deep_junk(app, ui, &c, lang),
     }
 }
 
-struct ToolCardSpec<'a> {
-    tab: ToolsSubTab,
-    icon: ToolIconKind,
-    title: &'a str,
-    subtitle: &'a str,
-    accent: Color32,
-    icon_bg: Color32,
-    pill_text: String,
-    pill_fg: Color32,
-    pill_bg: Color32,
-    metric_left: String,
-    metric_right: String,
-    progress: Option<f32>,
-}
-
-fn render_tool_deck_cards(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
-    // 1) Cache card live telemetry
-    let storage_ref = app
+fn render_tools_studio_bar(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
+    let boost_pill = app
+        .tune_state
+        .as_ref()
+        .map(|s| format!("{:.1}x", s.window_scale))
+        .unwrap_or_else(|| "ART".into());
+    let hib_n = app
+        .hibernate_apps
+        .iter()
+        .filter(|a| a.is_restricted)
+        .count();
+    let hib_pill = if hib_n > 0 {
+        format!("{hib_n}")
+    } else {
+        "BG".into()
+    };
+    let health_pill = app
+        .health_report
+        .as_ref()
+        .map(|h| format!("{:.0}°C", h.battery_temp_c))
+        .unwrap_or_else(|| "CPU".into());
+    let cache_pill = app
         .cache_report
         .as_ref()
         .and_then(|r| r.storage.as_ref())
@@ -133,324 +151,87 @@ fn render_tool_deck_cards(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang
             app.active_device_info
                 .as_ref()
                 .and_then(|d| d.storage.as_ref())
-        });
-    let (cache_pill, cache_p_fg, cache_p_bg, cache_left, cache_prog) = if let Some(st) = storage_ref
-    {
-        let (fg, bg) = if st.use_percent >= 88 {
-            (c.red, c.red_bg)
-        } else if st.use_percent >= 72 {
-            (c.amber, c.amber_bg)
-        } else {
-            (c.green, c.green_bg)
-        };
-        (
-            format!("{}% DISK", st.use_percent),
-            fg,
-            bg,
-            format!("{} / {}", st.used, st.size),
-            Some((st.use_percent as f32 / 100.0).clamp(0.0, 1.0)),
-        )
+        })
+        .map(|st| format!("{}%", st.use_percent))
+        .unwrap_or_else(|| "DISK".into());
+    let mem_pill = app
+        .memory_report
+        .as_ref()
+        .map(|r| format!("{}%", r.ram.used_percent()))
+        .unwrap_or_else(|| "RAM".into());
+    let media_pill = if app.media_scanned {
+        format!("{}", app.media_files.len())
     } else {
-        (
-            "pm trim".into(),
-            c.green,
-            c.green_bg,
-            tr(lang, "Storage siap dipindai", "Storage ready").into(),
-            None,
-        )
+        "MP4".into()
     };
-    let cache_right = if let Some(freed) = app.last_cache_freed_bytes
-        && freed > 0
-    {
-        format!("+{} {}", format_bytes(freed), tr(lang, "bebas", "freed"))
-    } else if let Some(rep) = &app.cache_report {
-        format!(
-            "{} ({})",
-            format_bytes(rep.total_external_bytes),
-            rep.external_caches.len()
-        )
-    } else {
-        tr(lang, "Auto-scan siap", "Ready to scan").into()
-    };
+    let junk_pill = app
+        .junk_report
+        .as_ref()
+        .map(|r| format_bytes(r.total_bytes))
+        .unwrap_or_else(|| "APK".into());
 
-    // 2) Memory card live telemetry
-    let (mem_pill, mem_p_fg, mem_p_bg, mem_left, mem_right, mem_prog) =
-        if let Some(rep) = &app.memory_report {
-            let pct = rep.ram.used_percent();
-            let (fg, bg) = if pct >= 85 {
-                (c.red, c.red_bg)
-            } else if pct >= 70 {
-                (c.amber, c.amber_bg)
-            } else {
-                (c.accent, c.blue_bg)
-            };
-            let right = if let Some(dkb) = app.last_memory_delta_kb
-                && dkb > 0
-            {
-                format!(
-                    "+{} {}",
-                    format_bytes(dkb as u64 * 1024),
-                    tr(lang, "bebas", "freed")
-                )
-            } else {
-                format!(
-                    "{} {}",
-                    rep.processes.len(),
-                    tr(lang, "proses aktif", "active procs")
-                )
-            };
-            (
-                format!("{pct}% RAM"),
-                fg,
-                bg,
-                format!(
-                    "{} {}",
-                    format_bytes(rep.ram.available_kb * 1024),
-                    tr(lang, "tersedia", "free")
-                ),
-                right,
-                Some((pct as f32 / 100.0).clamp(0.0, 1.0)),
-            )
-        } else {
-            (
-                "LIVE RAM".into(),
-                c.accent,
-                c.blue_bg,
-                tr(lang, "Pantau /proc/meminfo", "Live /proc/meminfo").into(),
-                tr(lang, "am kill-all siap", "am kill-all ready").into(),
-                None,
-            )
-        };
-
-    // 3) Media card live telemetry
-    let (media_pill, media_p_fg, media_p_bg, media_left, media_right) = if app.media_scanned {
-        let total_b: u64 = app.media_files.iter().map(|m| m.size_bytes).sum();
-        let vid_n = app
-            .media_files
-            .iter()
-            .filter(|m| m.kind == MediaKind::Video)
-            .count();
-        let img_n = app.media_files.len().saturating_sub(vid_n);
+    let tabs: &[(ToolsSubTab, &str, &str)] = &[
         (
-            format!("{} FILE", app.media_files.len()),
-            c.amber,
-            c.amber_bg,
-            format!("{} Video • {} {}", vid_n, img_n, tr(lang, "Foto", "Photos")),
-            format_bytes(total_b),
-        )
-    } else {
+            ToolsSubTab::Boost,
+            tr(lang, "Quick Boost", "Quick Boost"),
+            &boost_pill,
+        ),
+        (ToolsSubTab::Hibernate, "Hibernate", &hib_pill),
         (
-            tr(lang, "FOTO & VIDEO", "PHOTO & VIDEO").into(),
-            c.amber,
-            c.amber_bg,
-            if app.settings.auto_backup_media {
-                tr(lang, "Backup PC: AKTIF", "PC Backup: ON").into()
-            } else {
-                tr(lang, "Backup PC: OFF", "PC Backup: OFF").into()
-            },
-            tr(lang, "Cek terakhir akses", "Last accessed sort").into(),
-        )
-    };
-
-    let specs = [
-        ToolCardSpec {
-            tab: ToolsSubTab::Cache,
-            icon: ToolIconKind::Cache,
-            title: "Cache Cleaner",
-            subtitle: tr(
-                lang,
-                "Bersihkan cache aplikasi & .thumbnails",
-                "Purge app caches & .thumbnails",
-            ),
-            accent: c.green,
-            icon_bg: c.green_bg,
-            pill_text: cache_pill,
-            pill_fg: cache_p_fg,
-            pill_bg: cache_p_bg,
-            metric_left: cache_left,
-            metric_right: cache_right,
-            progress: cache_prog,
-        },
-        ToolCardSpec {
-            tab: ToolsSubTab::Memory,
-            icon: ToolIconKind::Memory,
-            title: "Memory Cleaner",
-            subtitle: tr(
-                lang,
-                "Optimalkan RAM & hentikan app berat",
-                "Optimize RAM & stop heavy apps",
-            ),
-            accent: c.accent,
-            icon_bg: c.blue_bg,
-            pill_text: mem_pill,
-            pill_fg: mem_p_fg,
-            pill_bg: mem_p_bg,
-            metric_left: mem_left,
-            metric_right: mem_right,
-            progress: mem_prog,
-        },
-        ToolCardSpec {
-            tab: ToolsSubTab::Media,
-            icon: ToolIconKind::Media,
-            title: tr(lang, "Media Terbesar", "Largest Media"),
-            subtitle: tr(
-                lang,
-                "Foto, gambar & video + terakhir akses",
-                "Photos, images & videos + last access",
-            ),
-            accent: c.amber,
-            icon_bg: c.amber_bg,
-            pill_text: media_pill,
-            pill_fg: media_p_fg,
-            pill_bg: media_p_bg,
-            metric_left: media_left,
-            metric_right: media_right,
-            progress: None,
-        },
+            ToolsSubTab::Health,
+            tr(lang, "Suhu & CPU", "Health"),
+            &health_pill,
+        ),
+        (ToolsSubTab::Cache, "Cache", &cache_pill),
+        (ToolsSubTab::Memory, "Memory", &mem_pill),
+        (ToolsSubTab::Media, "Media", &media_pill),
+        (
+            ToolsSubTab::Junk,
+            tr(lang, "Deep Junk", "Deep Junk"),
+            &junk_pill,
+        ),
     ];
 
-    let mut next_tab = app.tools_subtab;
+    let active_fill = if c.dark {
+        Color32::from_rgb(31, 88, 66)
+    } else {
+        Color32::from_rgb(30, 67, 53)
+    };
 
-    ui.columns(3, |cols| {
-        for (idx, spec) in specs.iter().enumerate() {
-            let ui = &mut cols[idx];
-            let selected = app.tools_subtab == spec.tab;
-
-            let card_bg = if selected {
-                if c.dark {
-                    Color32::from_rgb(24, 33, 47)
-                } else {
-                    Color32::from_rgb(242, 248, 255)
-                }
-            } else {
-                c.bg_card
-            };
-            let card_stroke = if selected {
-                Stroke::new(1.6, spec.accent)
-            } else {
-                Stroke::new(1.0, c.border)
-            };
-
-            let inner = Frame::new()
-                .fill(card_bg)
-                .stroke(card_stroke)
-                .corner_radius(CornerRadius::same(11))
-                .inner_margin(Margin::symmetric(14, 12))
-                .show(ui, |ui| {
-                    ui.set_min_height(92.0);
-                    ui.set_width(ui.available_width());
-
-                    // Top row: Vector Icon + Title/Subtitle + Status Pill
-                    ui.horizontal(|ui| {
-                        tool_icon(ui, spec.icon, 42.0, spec.accent, spec.icon_bg, selected);
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(spec.title)
-                                        .size(14.5)
-                                        .strong()
-                                        .color(if selected { c.text } else { c.text_secondary }),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        badge(ui, &spec.pill_text, spec.pill_fg, spec.pill_bg);
-                                    },
-                                );
-                            });
-                            ui.add_space(1.0);
-                            ui.label(RichText::new(spec.subtitle).size(11.5).color(c.muted));
-                        });
-                    });
-
-                    ui.add_space(10.0);
-
-                    // Consistent 4.5px telemetry bar across all 3 cards for exact visual alignment
-                    if let Some(frac) = spec.progress {
-                        ui.add(
-                            ProgressBar::new(frac)
-                                .desired_height(4.5)
-                                .corner_radius(CornerRadius::same(3))
-                                .fill(spec.pill_fg),
-                        );
+    Frame::new()
+        .fill(c.bg_card)
+        .stroke(Stroke::new(1.0, c.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for &(tab, label, pill) in tabs {
+                    let sel = app.tools_subtab == tab;
+                    let text_col = if sel {
+                        Color32::from_rgb(245, 251, 248)
                     } else {
-                        let (bar_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 4.5),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(bar_rect, CornerRadius::same(3), c.border);
-                        let fill_w = if selected {
-                            bar_rect.width() * 0.45
-                        } else {
-                            bar_rect.width() * 0.22
-                        };
-                        let active_bar = egui::Rect::from_min_size(
-                            bar_rect.min,
-                            Vec2::new(fill_w, bar_rect.height()),
-                        );
-                        ui.painter().rect_filled(
-                            active_bar,
-                            CornerRadius::same(3),
-                            spec.accent
-                                .linear_multiply(if selected { 0.85 } else { 0.45 }),
-                        );
+                        c.text_secondary
+                    };
+                    let btn = egui::Button::new(
+                        RichText::new(format!("{label}  [{pill}]"))
+                            .size(12.0)
+                            .strong()
+                            .color(text_col),
+                    )
+                    .fill(if sel { active_fill } else { c.bg_card_alt })
+                    .stroke(Stroke::new(1.0, if sel { active_fill } else { c.border }))
+                    .corner_radius(CornerRadius::same(7));
+                    let resp = ui.add(btn);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    ui.add_space(6.0);
-
-                    // Bottom live telemetry footer
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&spec.metric_left)
-                                .size(11.5)
-                                .strong()
-                                .color(if selected { c.text } else { c.text_secondary }),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(&spec.metric_right)
-                                    .size(11.5)
-                                    .strong()
-                                    .color(spec.accent),
-                            );
-                        });
-                    });
-                });
-
-            let resp = ui.interact(
-                inner.response.rect,
-                ui.scope_id().with(("tool_deck_card", idx)),
-                egui::Sense::click(),
-            );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if !selected {
-                    ui.painter().rect_stroke(
-                        inner.response.rect,
-                        CornerRadius::same(11),
-                        Stroke::new(1.2, spec.accent.linear_multiply(0.65)),
-                        egui::StrokeKind::Inside,
-                    );
+                    if resp.clicked() {
+                        app.tools_subtab = tab;
+                    }
                 }
-            }
-            // Sleek active accent indicator strip along the top edge
-            if selected {
-                let r = inner.response.rect;
-                let bar = egui::Rect::from_min_max(
-                    Pos2::new(r.left() + 18.0, r.top() + 1.0),
-                    Pos2::new(r.right() - 18.0, r.top() + 4.0),
-                );
-                ui.painter()
-                    .rect_filled(bar, CornerRadius::same(2), spec.accent);
-            }
-            if resp.clicked() {
-                next_tab = spec.tab;
-            }
-        }
-    });
-
-    app.tools_subtab = next_tab;
+            });
+        });
 }
 
 // ============================================================================

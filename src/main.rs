@@ -4,7 +4,9 @@ mod history;
 mod i18n;
 mod models;
 mod network;
+mod perf;
 mod presets;
+mod remote;
 mod telemetry;
 mod ui;
 

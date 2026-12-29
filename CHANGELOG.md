@@ -2,6 +2,22 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.5.0] - 2026-12-29
+
+### Added
+- **Studio UI/UX Redesign (Sage Light & Deep Forest Dark Themes — `src/ui/mod.rs`, `src/app.rs`, `src/ui/phone_stage.rs`, `src/ui/device_view.rs`)**:
+  - **Clean 4-Zone Studio Layout**: Streamlined top horizontal menu bar (`Device`, `Presets`, `Packages`, `Tools`, `History`, `What's New`, `Log`) with compact right-side utility icons (`Style`, `ID/EN`, `Wi-Fi`, `Sync`, `Bug`, `Rescan`), persistent left **Device Preview & Live Remote Stage**, spacious right content pane, and a bottom status bar with 1-click toggles (`Watch USB`, `Dry Run`, `Backup APK`) + live clock.
+  - **Animated USB-C Phone Stage & Brand Setup Grid**: Vector Android smartphone chassis with smooth animated USB-C cable insertion cues in Standby mode (plus snapped cable / Wireless ADB indicator when connected) paired with an interactive 12-brand **Popular + Other Brands** identification grid (`Samsung`, `Xiaomi`, `OPPO`, `Vivo`, `Realme`, `Infinix`, `TECNO`, `Itel`, `Google`, `OnePlus`, `Motorola`, `Nothing`) and tailored 3-step USB Debugging instructions.
+- **Built-in Interactive Live Screen Preview & Remote Control + `scrcpy` Launcher (`src/remote.rs`, `src/ui/phone_stage.rs`)**:
+  - Toggle between **Device Info** and **Live Remote** right inside the left smartphone bezel: streams the connected phone's live display via `adb exec-out screencap -p` (zero external setup required) with **direct 1:1 mouse tap, click-drag swipe, touch ripple overlay, Android nav keys (`Back`, `Home`, `Recents`, `Power/Wake`), quick text input, and full-res PNG screenshot export**.
+  - Automatic **`scrcpy`** discovery and 1-click 60fps launch (reusing ColkeApp's resolved/bundled `ADB`), plus a 1-line install guide modal if `scrcpy` is not yet installed.
+- **5 New Non-Root Android Performance & Maintenance Tools (`src/perf.rs`, `src/ui/perf_views.rs`, `src/ui/tools_view.rs`)**:
+  - **Quick Boost & UI Speed Tuner**: 1-click Android animation scale presets (`0.5x Snappy`, `0.75x`, `0.0x Instant`, `1.0x Default`) and **System Private DNS Ad-Blocker** (`AdGuard`, `AdGuard Family`, `Cloudflare 1.1.1.1`, custom DoT host, or `Auto`).
+  - **ART App Booster**: Compiles top 25 most-used apps with `cmd package compile -m speed-profile -f` + `--compile-layouts` (plus full `bg-dexopt-job`) for noticeably faster launches & smoother scrolling across all Android brands.
+  - **App Hibernate (Background Restrictor)**: Non-root background restriction (`cmd appops` `RUN_IN_BACKGROUND`/`RUN_ANY_IN_BACKGROUND ignore` + `am set-standby-bucket restricted`) with smart auto-protection locks for messaging (WhatsApp, Telegram), banking/OTP apps, alarms, keyboards, and launchers, plus 1-click restore.
+  - **Thermal, Battery & Live CPU Health Monitor**: Real-time device temperature (`°C`), thermal throttling state, battery health/voltage/charge telemetry, optional 5s auto-refresh, and live top CPU processes with inline `Force Stop` & `Hibernate` actions.
+  - **Deep Junk & Leftover APK Cleaner**: Safely detects and cleans leftover `.apk`/`.apks`/`.xapk` installers, WhatsApp Sent / Telegram media caches, and orphaned `/sdcard/Android/data/<pkg>` folders from uninstalled apps with strict path-safety guards.
+
 ## [1.4.3] - 2026-12-29
 
 ### Improved

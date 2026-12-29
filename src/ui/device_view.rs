@@ -1,11 +1,14 @@
-use crate::app::{ActiveTab, ColkeApp, PackageFilter, ToolsSubTab};
+use crate::app::{ActiveTab, ColkeApp, PackageFilter, PhoneStageMode, SetupBrand, ToolsSubTab};
 use crate::i18n::{Language, tr};
-use crate::models::{CheckLevel, SafetyTier, format_bytes};
+use crate::models::{AdbConnectionState, CheckLevel, SafetyTier, format_bytes};
 use crate::ui::{
     DeckCardSpec, ThemeColors, ToolIconKind, badge, card_frame, check_colors, compat_colors,
-    deck_card, primary_button, subtle_card_frame, tool_icon,
+    deck_card, primary_button, section_kicker, subtle_card_frame, tool_icon,
 };
-use egui::{CornerRadius, Pos2, ProgressBar, RichText, ScrollArea, Ui};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, ProgressBar, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 
 pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let c = app.colors();
@@ -15,67 +18,80 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         .id_salt("device_check_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Section header
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr(
+            if let Some(info) = app.active_device_info.clone() {
+                // Connected Section Header (matching studio kicker aesthetic)
+                let (pill_lbl, pill_col) = match info.connection_state {
+                    AdbConnectionState::Device => ("CONNECTED", c.green),
+                    AdbConnectionState::Unauthorized => ("AUTHORIZE", c.amber),
+                    _ => ("OFFLINE", c.red),
+                };
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        section_kicker(
+                            ui,
+                            &c,
+                            pill_lbl,
+                            tr(
                                 lang,
                                 "Diagnostik & Kesiapan Perangkat",
-                                "Device Diagnostics & Debloat Readiness",
-                            ))
-                            .size(19.0)
-                            .strong(),
+                                "Device Diagnostics & Readiness",
+                            ),
+                            pill_col,
                         );
-                        if let Some(info) = &app.active_device_info {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(info.friendly_title())
+                                    .size(21.0)
+                                    .strong()
+                                    .color(c.text),
+                            );
                             let (fg, bg, _) = compat_colors(&c, info.compatibility);
                             badge(ui, info.os_flavor.label(), fg, bg);
+                        });
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let busy = app.is_busy();
+                        if primary_button(
+                            ui,
+                            &c,
+                            if busy {
+                                tr(lang, "Memindai...", "Scanning...")
+                            } else {
+                                tr(lang, "Scan Ulang HP", "Rescan Device")
+                            },
+                            !busy,
+                            c.accent_btn,
+                        )
+                        .clicked()
+                        {
+                            app.trigger_full_refresh();
+                        }
+                        if info.connection_state == AdbConnectionState::Device {
+                            let in_remote = app.phone_stage_mode == PhoneStageMode::LiveRemote;
+                            if ui
+                                .button(if in_remote {
+                                    tr(lang, "Tutup Remote", "Close Remote")
+                                } else {
+                                    tr(lang, "▶ Live Remote", "▶ Live Remote")
+                                })
+                                .clicked()
+                            {
+                                app.phone_stage_mode = if in_remote {
+                                    PhoneStageMode::DeviceInfo
+                                } else {
+                                    PhoneStageMode::LiveRemote
+                                };
+                            }
+                            if ui.button("scrcpy").clicked() {
+                                app.trigger_launch_scrcpy();
+                            }
                         }
                     });
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Memeriksa koneksi USB/Wi-Fi, otorisasi ADB, kompatibilitas ROM, proteksi bootloop, dan kesehatan storage.",
-                            "Verifies USB/Wi-Fi connection, ADB authorization, ROM compatibility, bootloop locks, and storage health.",
-                        ))
-                        .size(12.0)
-                        .color(c.muted),
-                    );
                 });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let busy = app.is_busy();
-                    if primary_button(
-                        ui,
-                        &c,
-                        if busy {
-                            tr(lang, "Memindai...", "Scanning...")
-                        } else {
-                            tr(lang, "Scan Ulang HP", "Rescan Device")
-                        },
-                        !busy,
-                        c.accent_btn,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_full_refresh();
-                    }
-                    if ui.button("Wi-Fi ADB").clicked() {
-                        app.show_wireless_modal = true;
-                    }
-                    if ui
-                        .button(tr(lang, "Panduan USB", "USB Guide"))
-                        .clicked()
-                    {
-                        app.show_usb_guide_modal = true;
-                    }
-                });
-            });
-
-            ui.add_space(12.0);
-
-            if let Some(info) = app.active_device_info.clone() {
+                ui.add_space(12.0);
                 let active_pkg_count = app.packages.iter().filter(|p| p.is_installed_u0).count();
                 let game_pkgs: Vec<_> = app
                     .packages
@@ -126,7 +142,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             format!("{}% DISK", st.use_percent),
                             fg,
                             bg,
-                            format!("{} {} / {}", tr(lang, "Sisa", "Free"), st.available, st.size),
+                            format!(
+                                "{} {} / {}",
+                                tr(lang, "Sisa", "Free"),
+                                st.available,
+                                st.size
+                            ),
                             format!("{} {}", st.used, tr(lang, "terpakai", "used")),
                             Some((st.use_percent as f32 / 100.0).clamp(0.0, 1.0)),
                         )
@@ -142,14 +163,20 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     };
 
                 // 4 Proportional Interactive Studio Deck Cards (consistent with Tools!)
-                let mut jump_action: Option<(ActiveTab, Option<PackageFilter>, Option<ToolsSubTab>)> =
-                    None;
+                let mut jump_action: Option<(
+                    ActiveTab,
+                    Option<PackageFilter>,
+                    Option<ToolsSubTab>,
+                )> = None;
 
                 ui.columns(4, |cols| {
                     let s1 = DeckCardSpec {
                         icon: ToolIconKind::ShieldCheck,
                         title: tr(lang, "Support Debloat", "Debloat Support"),
-                        subtitle: &format!("Android {} • API {}", info.android_version, info.sdk_int),
+                        subtitle: &format!(
+                            "Android {} • API {}",
+                            info.android_version, info.sdk_int
+                        ),
                         accent: compat_fg,
                         icon_bg: compat_bg,
                         pill_text: compat_short.into(),
@@ -168,7 +195,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     deck_card(&mut cols[0], &c, "dev_deck_compat", &s1);
 
                     let game_accent = if game_count > 0 { c.amber } else { c.green };
-                    let game_bg = if game_count > 0 { c.amber_bg } else { c.green_bg };
+                    let game_bg = if game_count > 0 {
+                        c.amber_bg
+                    } else {
+                        c.green_bg
+                    };
                     let s2 = DeckCardSpec {
                         icon: ToolIconKind::Gamepad,
                         title: tr(lang, "Game & Auto-Install", "Games & Auto"),
@@ -189,7 +220,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         },
                         metric_right: tr(lang, "Lihat →", "Inspect →").into(),
                         progress: Some(if active_pkg_count > 0 {
-                            ((game_count as f32 / 12.0).min(1.0)).max(if game_count > 0 { 0.12 } else { 0.0 })
+                            ((game_count as f32 / 12.0).min(1.0)).max(if game_count > 0 {
+                                0.12
+                            } else {
+                                0.0
+                            })
                         } else {
                             0.0
                         }),
@@ -197,11 +232,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         clickable: true,
                     };
                     if deck_card(&mut cols[1], &c, "dev_deck_games", &s2) {
-                        jump_action = Some((
-                            ActiveTab::Packages,
-                            Some(PackageFilter::GamesAndAuto),
-                            None,
-                        ));
+                        jump_action =
+                            Some((ActiveTab::Packages, Some(PackageFilter::GamesAndAuto), None));
                     }
 
                     let s3 = DeckCardSpec {
@@ -224,7 +256,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         },
                         metric_right: tr(lang, "Buka Paket →", "Open →").into(),
                         progress: Some(if active_pkg_count > 0 {
-                            (safe_bloat_count as f32 / active_pkg_count as f32 * 4.0).clamp(0.0, 1.0)
+                            (safe_bloat_count as f32 / active_pkg_count as f32 * 4.0)
+                                .clamp(0.0, 1.0)
                         } else {
                             0.0
                         }),
@@ -232,11 +265,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         clickable: true,
                     };
                     if deck_card(&mut cols[2], &c, "dev_deck_bloat", &s3) {
-                        jump_action = Some((
-                            ActiveTab::Packages,
-                            Some(PackageFilter::SafeBloat),
-                            None,
-                        ));
+                        jump_action =
+                            Some((ActiveTab::Packages, Some(PackageFilter::SafeBloat), None));
                     }
 
                     let s4 = DeckCardSpec {
@@ -335,7 +365,10 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                         ui,
                                         &c,
                                         "Codename / ROM",
-                                        &format!("{} ({})", info.device_codename, info.product_name),
+                                        &format!(
+                                            "{} ({})",
+                                            info.device_codename, info.product_name
+                                        ),
                                     );
                                     spec_row(ui, &c, "Build OS", &info.os_display);
                                     spec_row(ui, &c, "Serial ADB", &info.serial);
@@ -402,10 +435,14 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             ui.separator();
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new(tr(lang, "Profil User Android", "Android User Profiles"))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(c.muted),
+                                RichText::new(tr(
+                                    lang,
+                                    "Profil User Android",
+                                    "Android User Profiles",
+                                ))
+                                .size(12.0)
+                                .strong()
+                                .color(c.muted),
                             );
                             ui.add_space(5.0);
                             ui.horizontal_wrapped(|ui| {
@@ -539,113 +576,206 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                     Pos2::new(r.left() + 1.0, r.top() + 8.0),
                                     Pos2::new(r.left() + 4.0, r.bottom() - 8.0),
                                 );
-                                ui.painter()
-                                    .rect_filled(bar, CornerRadius::same(2), fg);
+                                ui.painter().rect_filled(bar, CornerRadius::same(2), fg);
                                 ui.add_space(6.0);
                             }
                         });
                     });
                 });
             } else {
-                // Sleek onboarding 4-card visual guide when no phone is connected
-                card_frame(&c).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        tool_icon(ui, ToolIconKind::Smartphone, 42.0, c.accent, c.blue_bg, true);
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(tr(
-                                    lang,
-                                    "Panduan Koneksi HP Android ke ColkeApp",
-                                    "Connect Your Android Phone to ColkeApp",
-                                ))
-                                .size(16.0)
-                                .strong(),
-                            );
-                            ui.label(
-                                RichText::new(tr(
-                                    lang,
-                                    "Ikuti 4 langkah singkat berikut hingga Quick Debloat Wizard di atas otomatis berubah hijau.",
-                                    "Follow these 4 quick steps until the Quick Debloat Wizard above automatically turns green.",
-                                ))
-                                .size(12.0)
-                                .color(c.text_secondary),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_button(
+                // Disconnected (Standby) — Reference-faithful Brand Identification & USB Setup Studio
+                section_kicker(
+                    ui,
+                    &c,
+                    tr(lang, "AUTO DETECT", "AUTO DETECT"),
+                    tr(
+                        lang,
+                        "Deteksi USB Otomatis & Panduan Setup Perangkat",
+                        "Automatic USB Detection & Device Setup",
+                    ),
+                    c.accent_btn,
+                );
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Identifikasi perangkat Anda",
+                            "Identify your device",
+                        ))
+                        .size(22.0)
+                        .strong()
+                        .color(c.text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let busy = app.is_busy();
+                        if primary_button(
+                            ui,
+                            &c,
+                            if busy {
+                                tr(lang, "Memindai...", "Scanning...")
+                            } else {
+                                tr(lang, "Scan USB", "Scan USB")
+                            },
+                            !busy,
+                            c.accent_btn,
+                        )
+                        .clicked()
+                        {
+                            app.trigger_full_refresh();
+                        }
+                        if ui.button("Wi-Fi ADB").clicked() {
+                            app.show_wireless_modal = true;
+                        }
+                        if app.adb_version_text.starts_with("Error:")
+                            && primary_button(
                                 ui,
                                 &c,
-                                tr(lang, "Panduan USB per Brand", "USB Guide by Brand"),
-                                true,
-                                c.accent_btn,
+                                tr(lang, "Download ADB", "Download ADB"),
+                                !busy,
+                                c.amber,
                             )
                             .clicked()
+                        {
+                            app.trigger_download_adb();
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(lang, "Brand", "Brand"))
+                        .size(12.0)
+                        .strong()
+                        .color(c.text_secondary),
+                );
+                ui.add_space(4.0);
+
+                // Reference-style Brand Dropdown Bar
+                let combo_w = ui.available_width().min(680.0);
+                egui::ComboBox::from_id_salt("setup_brand_dropdown")
+                    .width(combo_w)
+                    .selected_text(format!(
+                        "{}   {}",
+                        app.setup_brand.card_mark(),
+                        app.setup_brand.display_name()
+                    ))
+                    .show_ui(ui, |ui| {
+                        for &brand in SetupBrand::ALL {
+                            if ui
+                                .selectable_value(
+                                    &mut app.setup_brand,
+                                    brand,
+                                    format!("{} — {}", brand.card_mark(), brand.display_name()),
+                                )
+                                .clicked()
                             {
-                                app.show_usb_guide_modal = true;
+                                app.usb_guide_brand = brand.to_usb_guide_brand();
+                            }
+                        }
+                    });
+
+                ui.add_space(8.0);
+
+                // Reference-style Popular + Other Brands 4-Column Card Picker
+                Frame::new()
+                    .fill(c.bg_card)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_max_width(combo_w);
+                        ui.label(RichText::new("POPULAR").size(10.5).strong().color(c.muted));
+                        ui.add_space(6.0);
+
+                        for row in SetupBrand::POPULAR.chunks(4) {
+                            ui.columns(4, |cols| {
+                                for (idx, &brand) in row.iter().enumerate() {
+                                    if brand_tile(
+                                        &mut cols[idx],
+                                        &c,
+                                        brand,
+                                        app.setup_brand == brand,
+                                    ) {
+                                        app.setup_brand = brand;
+                                        app.usb_guide_brand = brand.to_usb_guide_brand();
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("OTHER BRANDS")
+                                .size(10.5)
+                                .strong()
+                                .color(c.muted),
+                        );
+                        ui.add_space(6.0);
+
+                        ui.columns(4, |cols| {
+                            for (idx, &brand) in SetupBrand::OTHER.iter().enumerate() {
+                                if brand_tile(&mut cols[idx], &c, brand, app.setup_brand == brand) {
+                                    app.setup_brand = brand;
+                                    app.usb_guide_brand = brand.to_usb_guide_brand();
+                                }
                             }
                         });
                     });
 
-                    ui.add_space(12.0);
+                ui.add_space(12.0);
 
-                    ui.columns(2, |cols| {
-                        onboarding_step(
-                            &mut cols[0],
-                            &c,
-                            ToolIconKind::Smartphone,
-                            c.accent,
-                            c.blue_bg,
-                            tr(lang, "1. Aktifkan Opsi Pengembang", "1. Enable Developer Options"),
-                            tr(
-                                lang,
-                                "Pengaturan -> Tentang Ponsel -> ketuk Build Number / Versi OS 7x.",
-                                "Settings -> About Phone -> tap Build Number / OS Version 7 times.",
-                            ),
+                // Tailored 3-Step USB Setup Guide for the Selected Brand
+                let (s1, s2, s3) = app.setup_brand.usb_guide_steps(lang);
+                card_frame(&c).show(ui, |ui| {
+                    ui.set_max_width(combo_w);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} — {}",
+                                tr(lang, "Langkah Koneksi USB", "USB Connection Steps"),
+                                app.setup_brand.display_name()
+                            ))
+                            .size(14.0)
+                            .strong()
+                            .color(c.text),
                         );
-                        cols[0].add_space(8.0);
-                        onboarding_step(
-                            &mut cols[0],
-                            &c,
-                            ToolIconKind::Bolt,
-                            c.amber,
-                            c.amber_bg,
-                            tr(lang, "2. Nyalakan USB Debugging", "2. Turn On USB Debugging"),
-                            tr(
-                                lang,
-                                "Opsi Pengembang -> aktifkan USB Debugging (Xiaomi: aktifkan juga Security Settings).",
-                                "Developer Options -> enable USB Debugging (Xiaomi: also enable Security Settings).",
-                            ),
-                        );
-
-                        onboarding_step(
-                            &mut cols[1],
-                            &c,
-                            ToolIconKind::HardDrive,
-                            c.blue,
-                            c.blue_bg,
-                            tr(lang, "3. Colok USB atau Pakai Wi-Fi ADB", "3. Plug USB or Use Wi-Fi ADB"),
-                            tr(
-                                lang,
-                                "Gunakan kabel data USB (Transfer File / MTP) atau klik tombol 'Wi-Fi ADB' di atas.",
-                                "Use a USB data cable (File Transfer / MTP) or click the 'Wi-Fi ADB' button above.",
-                            ),
-                        );
-                        cols[1].add_space(8.0);
-                        onboarding_step(
-                            &mut cols[1],
-                            &c,
-                            ToolIconKind::ShieldCheck,
-                            c.green,
-                            c.green_bg,
-                            tr(lang, "4. Setujui Pop-up RSA di HP", "4. Approve RSA Prompt on Phone"),
-                            tr(
-                                lang,
-                                "Centang 'Always allow' lalu tekan Allow. ColkeApp mendeteksi otomatis.",
-                                "Check 'Always allow' and tap Allow. ColkeApp auto-detects immediately.",
-                            ),
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(tr(lang, "Panduan Lengkap", "Full Guide"))
+                                .clicked()
+                            {
+                                app.usb_guide_brand = app.setup_brand.to_usb_guide_brand();
+                                app.show_usb_guide_modal = true;
+                            }
+                        });
                     });
+                    ui.add_space(8.0);
+
+                    for (num, text) in [("1", s1), ("2", s2), ("3", s3)] {
+                        ui.horizontal(|ui| {
+                            Frame::new()
+                                .fill(c.bg_card_alt)
+                                .stroke(Stroke::new(1.0, c.border_strong))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(num)
+                                            .monospace()
+                                            .size(11.0)
+                                            .strong()
+                                            .color(c.accent),
+                                    );
+                                });
+                            ui.label(RichText::new(text).size(12.5).color(c.text_secondary));
+                        });
+                        ui.add_space(4.0);
+                    }
                 });
 
                 ui.add_space(10.0);
@@ -654,28 +784,65 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn onboarding_step(
-    ui: &mut Ui,
-    c: &ThemeColors,
-    icon: ToolIconKind,
-    fg: egui::Color32,
-    bg: egui::Color32,
-    title: &str,
-    body: &str,
-) {
-    subtle_card_frame(c).show(ui, |ui| {
-        ui.set_min_height(66.0);
-        ui.horizontal(|ui| {
-            tool_icon(ui, icon, 34.0, fg, bg, false);
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong().color(fg));
-                ui.add_space(2.0);
-                ui.label(RichText::new(body).size(12.0).color(c.text_secondary));
-            });
-        });
-    });
+fn brand_tile(ui: &mut Ui, c: &ThemeColors, brand: SetupBrand, selected: bool) -> bool {
+    let w = ui.available_width();
+    let h = 54.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let active_fill = if c.dark {
+        Color32::from_rgb(31, 88, 66)
+    } else {
+        Color32::from_rgb(30, 67, 53)
+    };
+    let fill = if selected {
+        active_fill
+    } else if resp.hovered() {
+        c.bg_hover
+    } else {
+        c.bg_card_alt
+    };
+    let stroke = if selected {
+        Stroke::new(1.4, active_fill)
+    } else if resp.hovered() {
+        Stroke::new(1.2, c.accent)
+    } else {
+        Stroke::new(1.0, c.border)
+    };
+
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(7), fill);
+    p.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
+
+    let mark_col = if selected {
+        Color32::from_rgb(245, 252, 248)
+    } else {
+        c.text
+    };
+    let sub_col = if selected {
+        Color32::from_rgb(196, 224, 212)
+    } else {
+        c.muted
+    };
+
+    p.text(
+        Pos2::new(rect.center().x, rect.top() + 20.0),
+        egui::Align2::CENTER_CENTER,
+        brand.card_mark(),
+        egui::FontId::proportional(13.5),
+        mark_col,
+    );
+    p.text(
+        Pos2::new(rect.center().x, rect.bottom() - 13.0),
+        egui::Align2::CENTER_CENTER,
+        brand.display_name(),
+        egui::FontId::proportional(10.0),
+        sub_col,
+    );
+
+    resp.clicked()
 }
 
 fn render_tools_and_settings_card(

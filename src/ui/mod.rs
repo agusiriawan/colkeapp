@@ -2,6 +2,8 @@ pub mod about_view;
 pub mod device_view;
 pub mod history_view;
 pub mod packages_view;
+pub mod perf_views;
+pub mod phone_stage;
 pub mod presets_view;
 pub mod tools_view;
 pub mod wizard_bar;
@@ -55,64 +57,66 @@ pub struct ThemeColors {
 impl ThemeColors {
     pub fn from_dark(dark: bool) -> Self {
         if dark {
+            // Deep Forest Slate Dark — calm studio green-charcoal counterpart to Sage Light
             Self {
                 dark: true,
-                bg_canvas: Color32::from_rgb(13, 17, 23),
-                bg_chrome: Color32::from_rgb(18, 23, 32),
-                bg_card: Color32::from_rgb(23, 29, 40),
-                bg_card_alt: Color32::from_rgb(18, 23, 33),
-                bg_wizard: Color32::from_rgb(19, 25, 36),
-                bg_hover: Color32::from_rgb(31, 40, 56),
-                border: Color32::from_rgb(38, 48, 66),
-                border_strong: Color32::from_rgb(56, 70, 96),
-                accent: Color32::from_rgb(56, 189, 248),
-                accent_btn: Color32::from_rgb(14, 116, 185),
-                danger_btn: Color32::from_rgb(190, 38, 48),
-                green: Color32::from_rgb(52, 211, 153),
-                green_bg: Color32::from_rgb(14, 46, 37),
-                green_border: Color32::from_rgb(28, 92, 72),
-                blue: Color32::from_rgb(96, 165, 250),
-                blue_bg: Color32::from_rgb(18, 38, 68),
-                amber: Color32::from_rgb(251, 191, 36),
-                amber_bg: Color32::from_rgb(54, 39, 13),
-                amber_border: Color32::from_rgb(108, 78, 26),
-                red: Color32::from_rgb(248, 113, 113),
-                red_bg: Color32::from_rgb(56, 21, 26),
-                red_border: Color32::from_rgb(112, 42, 52),
-                text: Color32::from_rgb(238, 243, 250),
-                text_secondary: Color32::from_rgb(176, 190, 210),
-                muted: Color32::from_rgb(126, 142, 166),
-                btn_on_solid: Color32::from_rgb(248, 250, 252),
+                bg_canvas: Color32::from_rgb(15, 24, 21),
+                bg_chrome: Color32::from_rgb(20, 32, 28),
+                bg_card: Color32::from_rgb(25, 39, 34),
+                bg_card_alt: Color32::from_rgb(20, 31, 27),
+                bg_wizard: Color32::from_rgb(22, 35, 30),
+                bg_hover: Color32::from_rgb(33, 51, 45),
+                border: Color32::from_rgb(41, 63, 56),
+                border_strong: Color32::from_rgb(60, 90, 80),
+                accent: Color32::from_rgb(76, 206, 152),
+                accent_btn: Color32::from_rgb(29, 107, 78),
+                danger_btn: Color32::from_rgb(198, 67, 58),
+                green: Color32::from_rgb(64, 214, 150),
+                green_bg: Color32::from_rgb(17, 50, 39),
+                green_border: Color32::from_rgb(34, 102, 78),
+                blue: Color32::from_rgb(98, 178, 224),
+                blue_bg: Color32::from_rgb(20, 46, 54),
+                amber: Color32::from_rgb(244, 172, 62),
+                amber_bg: Color32::from_rgb(56, 42, 17),
+                amber_border: Color32::from_rgb(112, 82, 32),
+                red: Color32::from_rgb(244, 118, 112),
+                red_bg: Color32::from_rgb(58, 25, 26),
+                red_border: Color32::from_rgb(116, 48, 50),
+                text: Color32::from_rgb(235, 244, 239),
+                text_secondary: Color32::from_rgb(178, 198, 189),
+                muted: Color32::from_rgb(124, 149, 139),
+                btn_on_solid: Color32::from_rgb(245, 251, 248),
             }
         } else {
+            // Sage & Deep Forest Studio Light (matching the LogicFlash precision reference)
             Self {
                 dark: false,
-                bg_canvas: Color32::from_rgb(244, 246, 250),
-                bg_chrome: Color32::from_rgb(255, 255, 255),
-                bg_card: Color32::from_rgb(255, 255, 255),
-                bg_card_alt: Color32::from_rgb(247, 249, 252),
-                bg_wizard: Color32::from_rgb(250, 252, 255),
-                bg_hover: Color32::from_rgb(235, 241, 250),
-                border: Color32::from_rgb(218, 225, 236),
-                border_strong: Color32::from_rgb(186, 198, 218),
-                accent: Color32::from_rgb(2, 132, 199),
-                accent_btn: Color32::from_rgb(2, 132, 199),
-                danger_btn: Color32::from_rgb(210, 42, 52),
-                green: Color32::from_rgb(5, 150, 105),
-                green_bg: Color32::from_rgb(230, 249, 241),
-                green_border: Color32::from_rgb(110, 214, 175),
-                blue: Color32::from_rgb(37, 99, 235),
-                blue_bg: Color32::from_rgb(232, 242, 255),
-                amber: Color32::from_rgb(180, 105, 8),
-                amber_bg: Color32::from_rgb(254, 245, 222),
-                amber_border: Color32::from_rgb(238, 192, 95),
-                red: Color32::from_rgb(205, 38, 48),
-                red_bg: Color32::from_rgb(254, 236, 238),
-                red_border: Color32::from_rgb(242, 160, 166),
-                text: Color32::from_rgb(18, 24, 38),
-                text_secondary: Color32::from_rgb(66, 78, 98),
-                muted: Color32::from_rgb(110, 124, 148),
-                btn_on_solid: Color32::from_rgb(255, 255, 255),
+                bg_canvas: Color32::from_rgb(234, 241, 236),
+                bg_chrome: Color32::from_rgb(221, 231, 224),
+                bg_card: Color32::from_rgb(244, 248, 245),
+                bg_card_alt: Color32::from_rgb(228, 237, 231),
+                bg_wizard: Color32::from_rgb(238, 244, 240),
+                bg_hover: Color32::from_rgb(214, 228, 219),
+                border: Color32::from_rgb(194, 210, 199),
+                border_strong: Color32::from_rgb(154, 178, 163),
+                accent: Color32::from_rgb(30, 67, 53),
+                accent_btn: Color32::from_rgb(30, 67, 53),
+                danger_btn: Color32::from_rgb(196, 66, 58),
+                green: Color32::from_rgb(25, 135, 84),
+                green_bg: Color32::from_rgb(218, 242, 229),
+                green_border: Color32::from_rgb(124, 196, 158),
+                blue: Color32::from_rgb(34, 102, 138),
+                blue_bg: Color32::from_rgb(218, 234, 236),
+                amber: Color32::from_rgb(206, 124, 24),
+                amber_bg: Color32::from_rgb(250, 239, 216),
+                amber_border: Color32::from_rgb(228, 184, 104),
+                red: Color32::from_rgb(196, 58, 52),
+                red_bg: Color32::from_rgb(249, 228, 226),
+                red_border: Color32::from_rgb(228, 156, 152),
+                text: Color32::from_rgb(22, 41, 34),
+                text_secondary: Color32::from_rgb(56, 82, 72),
+                muted: Color32::from_rgb(102, 126, 116),
+                btn_on_solid: Color32::from_rgb(245, 251, 247),
             }
         }
     }
@@ -157,27 +161,27 @@ pub fn apply_pro_theme(ctx: &egui::Context, dark: bool) {
     visuals.window_fill = c.bg_card;
     visuals.panel_fill = c.bg_canvas;
     visuals.extreme_bg_color = if dark {
-        Color32::from_rgb(11, 14, 20)
+        Color32::from_rgb(12, 20, 17)
     } else {
-        Color32::from_rgb(238, 242, 248)
+        Color32::from_rgb(249, 252, 250)
     };
     visuals.faint_bg_color = if dark {
-        Color32::from_rgb(20, 25, 35)
+        Color32::from_rgb(21, 33, 29)
     } else {
-        Color32::from_rgb(245, 248, 252)
+        Color32::from_rgb(238, 244, 240)
     };
     visuals.override_text_color = Some(c.text);
 
-    visuals.window_corner_radius = CornerRadius::same(12);
+    visuals.window_corner_radius = CornerRadius::same(11);
     visuals.window_stroke = Stroke::new(1.0, c.border_strong);
 
-    visuals.selection.bg_fill = c.blue_bg;
+    visuals.selection.bg_fill = c.green_bg;
     visuals.selection.stroke = Stroke::new(1.0, c.accent);
 
     let inactive_bg = if dark {
-        Color32::from_rgb(28, 36, 50)
+        Color32::from_rgb(29, 45, 39)
     } else {
-        Color32::from_rgb(242, 245, 250)
+        Color32::from_rgb(232, 240, 235)
     };
 
     visuals.widgets.noninteractive.bg_fill = c.bg_card_alt;
@@ -300,18 +304,23 @@ pub fn status_dot(ui: &mut Ui, color: Color32, radius: f32) {
 pub fn brand_emblem(ui: &mut Ui, c: &ThemeColors, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(6), c.blue_bg);
+    let fill = if c.dark {
+        Color32::from_rgb(28, 62, 49)
+    } else {
+        Color32::from_rgb(30, 67, 53)
+    };
+    p.rect_filled(rect, CornerRadius::same(6), fill);
     p.rect_stroke(
         rect,
         CornerRadius::same(6),
-        Stroke::new(1.2, c.accent),
+        Stroke::new(1.0, c.border_strong),
         egui::StrokeKind::Inside,
     );
     let phone = rect.shrink2(Vec2::new(size * 0.27, size * 0.16));
     p.rect_stroke(
         phone,
         CornerRadius::same(3),
-        Stroke::new(1.4, c.accent),
+        Stroke::new(1.3, Color32::from_rgb(225, 240, 233)),
         egui::StrokeKind::Inside,
     );
     let center = phone.center();
@@ -319,8 +328,43 @@ pub fn brand_emblem(ui: &mut Ui, c: &ThemeColors, size: f32) {
     let p1 = Pos2::new(center.x - s * 0.8, center.y + s * 0.05);
     let p2 = Pos2::new(center.x - s * 0.1, center.y + s * 0.75);
     let p3 = Pos2::new(center.x + s * 0.95, center.y - s * 0.65);
-    p.line_segment([p1, p2], Stroke::new(1.8, c.green));
-    p.line_segment([p2, p3], Stroke::new(1.8, c.green));
+    let bolt_col = Color32::from_rgb(240, 174, 64);
+    p.line_segment([p1, p2], Stroke::new(1.8, bolt_col));
+    p.line_segment([p2, p3], Stroke::new(1.8, bolt_col));
+}
+
+/// Renders the signature studio section kicker (`| [PILL] Subtitle`) from the reference design.
+pub fn section_kicker(
+    ui: &mut Ui,
+    c: &ThemeColors,
+    pill: &str,
+    subtitle: &str,
+    pill_fill: Color32,
+) {
+    ui.horizontal(|ui| {
+        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 20.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, CornerRadius::same(2), pill_fill);
+        Frame::new()
+            .fill(pill_fill)
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(pill)
+                        .size(10.5)
+                        .strong()
+                        .color(Color32::from_rgb(244, 250, 247)),
+                );
+            });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(subtitle)
+                .size(13.0)
+                .strong()
+                .color(c.text_secondary),
+        );
+    });
 }
 
 pub fn kpi_card(
@@ -844,9 +888,9 @@ pub fn deck_card(
 ) -> bool {
     let card_bg = if spec.selected {
         if c.dark {
-            Color32::from_rgb(24, 33, 47)
+            Color32::from_rgb(28, 45, 39)
         } else {
-            Color32::from_rgb(242, 248, 255)
+            Color32::from_rgb(235, 244, 238)
         }
     } else {
         c.bg_card

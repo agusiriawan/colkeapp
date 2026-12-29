@@ -143,6 +143,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.5.0",
+        date: "2026-12-29",
+        headline_id: "Redesign Studio UI/UX, Live Screen Remote (Tap/Swipe & scrcpy) + 5 Tool Performa Baru",
+        headline_en: "Studio UI/UX Redesign, Interactive Live Screen Remote (Tap/Swipe & scrcpy) + 5 Performance Tools",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Redesign antarmuka Studio baru (Sage Light & Forest Dark): menu bar atas ringkas, preview perangkat + animasi kabel USB-C di kiri, grid identifikasi 12 brand di kanan, serta bottom status bar lengkap dengan quick toggle (`Watch USB`, `Dry Run`, `Backup APK`) dan jam live.",
+                text_en: "All-new Studio UI/UX (Sage Light & Forest Dark): clean top menu bar, left phone preview with animated USB-C cable cue, 12-brand setup grid on the right, and bottom status bar with quick toggles (`Watch USB`, `Dry Run`, `Backup APK`) & live clock.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Built-in Live Remote & Screen Preview di bezel HP kiri: kontrol layar Android langsung dengan klik (tap), drag (swipe), tombol Back/Home/Recents/Power, kirim teks, simpan PNG resolusi penuh, plus tombol 1-klik `scrcpy` 60fps.",
+                text_en: "Built-in Live Remote & Screen Preview inside the left phone bezel: control Android screens directly via click (tap), drag (swipe), Back/Home/Recents/Power keys, text input, full-res PNG export, plus 1-click 60fps `scrcpy` launch.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "5 Tool Performa Baru di tab Tools (total 7 utilitas): Quick Boost (Skala Animasi `0.5x` + Private DNS Ad-Blocker + ART App Booster), App Hibernate non-root (dengan proteksi otomatis Chat/Banking/Alarm), Monitor Suhu/Baterai/CPU, dan Deep Junk / Leftover APK Cleaner.",
+                text_en: "5 new non-root performance tools in Tools (7 utilities total): Quick Boost (`0.5x` Animation Tuner + Private DNS Ad-Blocker + ART App Booster), App Hibernate with auto-protection for Chat/Banking/Alarms, Thermal/Battery/CPU Health Monitor, and Deep Junk / Leftover APK Cleaner.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.4.3",
         date: "2026-12-29",
         headline_id: "Bundle ADB Resmi Langsung di Rilis Windows (Plug-and-Play) & Telemetri Onboarding Bersih",
