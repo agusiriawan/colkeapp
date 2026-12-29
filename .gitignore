@@ -6,9 +6,11 @@
 # Packaged macOS / release outputs
 /dist
 
-# Local telemetry ingest key (never commit)
+# Local telemetry & developer keys (never commit)
 .env.telemetry
 env.telemetry
+.env.local
+env.local
 
 # macOS / Editor clutter
 .DS_Store

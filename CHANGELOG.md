@@ -2,6 +2,14 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.4.1] - 2026-12-29
+
+### Fixed
+- **Samsung Secure Folder (User 150) & Multi-User Package Scan (`src/adb.rs`)**: Scoped all `pm list packages` and `pm path` commands explicitly to `--user 0` (with `cmd package list packages --user 0` fallback and binder `SecurityException` detection), fixing `java.lang.SecurityException: Shell does not have permission to access user 150` that caused `0 active packages indexed` on Samsung One UI / Android 14 devices with Secure Folder or Work Profiles.
+- **False-Positive MDM / Device Owner Detection on Samsung Knox (`src/adb.rs`)**: Upgraded `dumpsys device_policy` parsing (`detect_mdm_policy`) to distinguish active Device Owners and User-0 Profile Owners from secondary profile owners such as Samsung Secure Folder (`User 150`) and Work Profiles (`User 10+`), preventing false `Partial` / MDM warnings on clean Samsung phones.
+- **Automatic `pm disable-user --user 0` Fallback for Protected OEM System Stubs (`src/adb.rs`, `src/telemetry.rs`)**: When `pm uninstall -k --user 0` on a system package fails with OEM stub errors (such as Xiaomi MIUI `Failure [-1000]` on `com.miui.android.fashiongallery` or HyperOS `DELETE_FAILED_INTERNAL_ERROR`), ColkeApp now automatically falls back to `pm disable-user --user 0` and records `DebloatAction::Disable` so 1-Click Restore uses `pm enable --user 0`. Added `PM_UNINSTALL_PROTECTED_STUB` telemetry classification.
+- **Developer Environment Protection (`.gitignore`)**: Added `.env.local` and `env.local` to `.gitignore` to prevent local Metri developer keys from ever being committed.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added

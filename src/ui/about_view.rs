@@ -143,6 +143,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.4.1",
+        date: "2026-12-29",
+        headline_id: "Fix Scan Samsung Secure Folder (User 150), Deteksi MDM Akurat & Auto-Fallback Disable MIUI",
+        headline_en: "Fix Samsung Secure Folder (User 150) Scan, Accurate MDM Detection & MIUI Auto-Disable Fallback",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Perbaikan scan paket di HP Samsung One UI (Android 14) yang memiliki Secure Folder (User 150) / Work Profile: seluruh perintah `pm list packages` kini menargetkan `--user 0` secara eksplisit sehingga tidak lagi gagal dengan `SecurityException`.",
+                text_en: "Fixed package scanning on Samsung One UI (Android 14) devices with Secure Folder (User 150) or Work Profiles by explicitly scoping `pm list packages` to `--user 0` with `cmd package` fallback.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Deteksi MDM/Device Owner kini membedakan kebijakan pada User 0 dari profil sekunder (Samsung Secure Folder / Work Profile) agar tidak memicu peringatan MDM palsu.",
+                text_en: "MDM/Device Owner check now distinguishes User-0 policies from secondary profiles (Samsung Secure Folder / Work Profiles) to eliminate false-positive MDM warnings.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Fallback otomatis ke `pm disable-user --user 0` ketika `pm uninstall -k --user 0` pada aplikasi sistem ditolak OEM (seperti `Failure [-1000]` di MIUI atau `DELETE_FAILED_INTERNAL_ERROR` di HyperOS), tetap kompatibel penuh dengan 1-Click Restore.",
+                text_en: "Automatic fallback to `pm disable-user --user 0` when OEM-protected system stubs reject `pm uninstall -k --user 0` (such as MIUI `Failure [-1000]` or HyperOS `DELETE_FAILED_INTERNAL_ERROR`), fully compatible with 1-Click Restore.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.4.0",
         date: "2026-12-29",
         headline_id: "Bug Tracker & Telemetri Anonim Metri + Modal Lapor Bug In-App",

@@ -117,7 +117,12 @@ impl AdbClient {
 
     /// Pulls all APK files (base + split APKs) of a package to local backup directory.
     pub fn backup_package_apks(&self, serial: &str, package_name: &str) -> Result<PathBuf, String> {
-        let path_out = self.shell(serial, &["pm", "path", package_name])?;
+        let path_out = self
+            .shell(serial, &["pm", "path", "--user", "0", package_name])
+            .ok()
+            .filter(|out| !pm_output_has_shell_exception(out) && out.contains("package:"))
+            .map(Ok)
+            .unwrap_or_else(|| self.shell(serial, &["pm", "path", package_name]))?;
         let remote_paths: Vec<String> = path_out
             .lines()
             .filter_map(|l| {
@@ -329,7 +334,14 @@ impl AdbClient {
             });
         }
 
-        match self.shell(&summary.serial, &["pm", "path", "android"]) {
+        let pm_probe = self
+            .shell(&summary.serial, &["pm", "path", "--user", "0", "android"])
+            .ok()
+            .filter(|out| !pm_output_has_shell_exception(out) && out.contains("package:"))
+            .map(Ok)
+            .unwrap_or_else(|| self.shell(&summary.serial, &["pm", "path", "android"]));
+
+        match pm_probe {
             Ok(out) if out.contains("package:") => {
                 checks.push(CheckItem {
                     title: "Akses Package Manager (`pm`)".into(),
@@ -362,31 +374,44 @@ impl AdbClient {
         }
 
         let mdm_detected = match self.shell(&summary.serial, &["dumpsys", "device_policy"]) {
-            Ok(dp) => {
-                let has_owner = (dp.contains("Device Owner:")
-                    && !dp.contains("Device Owner: null"))
-                    || dp.contains("Profile Owner (");
-                if has_owner {
+            Ok(dp) => match detect_mdm_policy(&dp) {
+                MdmPolicyStatus::BlockingUser0(reason) => {
                     has_warn = true;
                     checks.push(CheckItem {
                         title: "Kebijakan MDM / Device Owner".into(),
                         level: CheckLevel::Warn,
-                        detail: "Terdeteksi Device/Profile Owner (MDM/Work Profile/Family Link). Beberapa paket mungkin menolak di-uninstall.".into(),
+                        detail: format!(
+                            "Terdeteksi {reason} aktif pada User 0 (MDM / Family Link). Beberapa paket mungkin menolak di-uninstall."
+                        ),
                         fix_hint: Some(
                             "Jika muncul error DELETE_FAILED_OWNER_BLOCKED, paket dilindungi kebijakan admin perangkat."
                                 .into(),
                         ),
                     });
-                } else {
+                    true
+                }
+                MdmPolicyStatus::SecondaryProfileOnly(profiles) => {
+                    checks.push(CheckItem {
+                        title: "Kebijakan MDM / Profil Sekunder".into(),
+                        level: CheckLevel::Info,
+                        detail: format!(
+                            "Terdeteksi Profile Owner hanya di profil sekunder ({}). User 0 tetap aman untuk debloat standar.",
+                            profiles.join(", ")
+                        ),
+                        fix_hint: None,
+                    });
+                    false
+                }
+                MdmPolicyStatus::None => {
                     checks.push(CheckItem {
                         title: "Kebijakan MDM / Device Owner".into(),
                         level: CheckLevel::Pass,
                         detail: "Tidak ada blokir MDM / Device Owner aktif.".into(),
                         fix_hint: None,
                     });
+                    false
                 }
-                has_owner
-            }
+            },
             Err(_) => {
                 checks.push(CheckItem {
                     title: "Kebijakan MDM / Device Owner".into(),
@@ -505,19 +530,65 @@ impl AdbClient {
         }
     }
 
+    /// Lists packages strictly for User 0 so restricted secondary profiles
+    /// (such as Samsung Secure Folder user 150 or managed Work Profiles) never
+    /// trigger `SecurityException: Shell does not have permission to access user N`.
+    fn list_packages_u0(&self, serial: &str, flags: &[&str]) -> Result<String, String> {
+        let mut pm_u0: Vec<&str> = Vec::with_capacity(5 + flags.len());
+        pm_u0.extend_from_slice(&["pm", "list", "packages", "--user", "0"]);
+        pm_u0.extend_from_slice(flags);
+
+        match self.shell(serial, &pm_u0) {
+            Ok(out) if !pm_output_has_shell_exception(&out) => return Ok(out),
+            Ok(_) | Err(_) => {}
+        }
+
+        let mut cmd_u0: Vec<&str> = Vec::with_capacity(6 + flags.len());
+        cmd_u0.extend_from_slice(&["cmd", "package", "list", "packages", "--user", "0"]);
+        cmd_u0.extend_from_slice(flags);
+
+        match self.shell(serial, &cmd_u0) {
+            Ok(out) if !pm_output_has_shell_exception(&out) => return Ok(out),
+            Ok(out) => {
+                // Only fall back to flagless legacy `pm list packages` on older
+                // Android builds that don't understand `--user 0` (not on SecurityException).
+                if !out.to_lowercase().contains("unknown option") {
+                    return Err(out.trim().to_string());
+                }
+            }
+            Err(e) => {
+                if !e.to_lowercase().contains("unknown option") {
+                    // Try legacy fallback only if `cmd package` itself is missing (Android < 7).
+                    if !e.to_lowercase().contains("inaccessible or not found")
+                        && !e.to_lowercase().contains("cmd: not found")
+                    {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+
+        let mut legacy: Vec<&str> = Vec::with_capacity(3 + flags.len());
+        legacy.extend_from_slice(&["pm", "list", "packages"]);
+        legacy.extend_from_slice(flags);
+        let out = self.shell(serial, &legacy)?;
+        if pm_output_has_shell_exception(&out) {
+            return Err(out.trim().to_string());
+        }
+        Ok(out)
+    }
+
     pub fn scan_packages(
         &self,
         serial: &str,
         include_usage: bool,
         uad_db: &HashMap<String, KnownPackageMeta>,
     ) -> Result<Vec<PackageEntry>, String> {
-        let third_out = self.shell(serial, &["pm", "list", "packages", "-3", "-i", "-f"])?;
-        let sys_out = self.shell(serial, &["pm", "list", "packages", "-s", "-f"])?;
-        let disabled_out = self
-            .shell(serial, &["pm", "list", "packages", "-d"])
-            .unwrap_or_default();
+        let third_out = self.list_packages_u0(serial, &["-3", "-i", "-f"])?;
+        let sys_out = self.list_packages_u0(serial, &["-s", "-f"])?;
+        let disabled_out = self.list_packages_u0(serial, &["-d"]).unwrap_or_default();
         let all_u_out = self
-            .shell(serial, &["pm", "list", "packages", "-u", "-f"])
+            .list_packages_u0(serial, &["-u", "-f"])
             .unwrap_or_default();
 
         let disabled_set: HashSet<String> = disabled_out
@@ -786,6 +857,71 @@ impl AdbClient {
                         lower.contains("installed") || lower.contains("success")
                     }
                 };
+
+                // Automatic safe fallback for protected OEM system stubs (e.g. Xiaomi MIUI
+                // `Failure [-1000]` on com.miui.android.fashiongallery or HyperOS
+                // `DELETE_FAILED_INTERNAL_ERROR`): try `pm disable-user --user 0` instead.
+                if !ok
+                    && action == DebloatAction::UninstallUser0
+                    && entry.is_system
+                    && should_fallback_to_disable(&trimmed)
+                {
+                    match self.shell(
+                        serial,
+                        &["pm", "disable-user", "--user", "0", &entry.package_name],
+                    ) {
+                        Ok(dis_out) => {
+                            let dis_trim = dis_out.trim();
+                            let dis_low = dis_trim.to_lowercase();
+                            if dis_low.contains("new state: disabled")
+                                || dis_low.contains("success")
+                            {
+                                return ActionResultRecord {
+                                    package_name: entry.package_name.clone(),
+                                    label,
+                                    action: DebloatAction::Disable,
+                                    success: true,
+                                    raw_output: format!(
+                                        "Uninstall -k ditolak OEM ({trimmed}) -> otomatis fallback Disable berhasil: {dis_trim}"
+                                    ),
+                                    is_system: entry.is_system,
+                                    restored: false,
+                                    backup_apk_dir,
+                                    size_bytes: entry.apk_size_bytes,
+                                };
+                            }
+                            return ActionResultRecord {
+                                package_name: entry.package_name.clone(),
+                                label,
+                                action,
+                                success: false,
+                                raw_output: format!(
+                                    "{trimmed} | fallback disable-user gagal: {dis_trim}"
+                                ),
+                                is_system: entry.is_system,
+                                restored: false,
+                                backup_apk_dir,
+                                size_bytes: entry.apk_size_bytes,
+                            };
+                        }
+                        Err(dis_err) => {
+                            return ActionResultRecord {
+                                package_name: entry.package_name.clone(),
+                                label,
+                                action,
+                                success: false,
+                                raw_output: format!(
+                                    "{trimmed} | fallback disable-user error: {dis_err}"
+                                ),
+                                is_system: entry.is_system,
+                                restored: false,
+                                backup_apk_dir,
+                                size_bytes: entry.apk_size_bytes,
+                            };
+                        }
+                    }
+                }
+
                 ActionResultRecord {
                     package_name: entry.package_name.clone(),
                     label,
@@ -802,17 +938,45 @@ impl AdbClient {
                     size_bytes: entry.apk_size_bytes,
                 }
             }
-            Err(err) => ActionResultRecord {
-                package_name: entry.package_name.clone(),
-                label,
-                action,
-                success: false,
-                raw_output: err,
-                is_system: entry.is_system,
-                restored: false,
-                backup_apk_dir,
-                size_bytes: entry.apk_size_bytes,
-            },
+            Err(err) => {
+                if action == DebloatAction::UninstallUser0
+                    && entry.is_system
+                    && should_fallback_to_disable(&err)
+                    && let Ok(dis_out) = self.shell(
+                        serial,
+                        &["pm", "disable-user", "--user", "0", &entry.package_name],
+                    )
+                {
+                    let dis_trim = dis_out.trim();
+                    let dis_low = dis_trim.to_lowercase();
+                    if dis_low.contains("new state: disabled") || dis_low.contains("success") {
+                        return ActionResultRecord {
+                            package_name: entry.package_name.clone(),
+                            label,
+                            action: DebloatAction::Disable,
+                            success: true,
+                            raw_output: format!(
+                                "Uninstall -k ditolak OEM ({err}) -> otomatis fallback Disable berhasil: {dis_trim}"
+                            ),
+                            is_system: entry.is_system,
+                            restored: false,
+                            backup_apk_dir,
+                            size_bytes: entry.apk_size_bytes,
+                        };
+                    }
+                }
+                ActionResultRecord {
+                    package_name: entry.package_name.clone(),
+                    label,
+                    action,
+                    success: false,
+                    raw_output: err,
+                    is_system: entry.is_system,
+                    restored: false,
+                    backup_apk_dir,
+                    size_bytes: entry.apk_size_bytes,
+                }
+            }
         }
     }
 
@@ -2013,6 +2177,111 @@ fn extract_quoted_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MdmPolicyStatus {
+    None,
+    BlockingUser0(String),
+    SecondaryProfileOnly(Vec<String>),
+}
+
+/// Parses `dumpsys device_policy` output and distinguishes real User-0
+/// Device/Profile Owners from secondary profile owners such as Samsung Secure
+/// Folder (User 150) or Work Profiles (User 10+) which do NOT block User-0 debloat.
+pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
+    let lines: Vec<&str> = dumpsys_output.lines().collect();
+    let mut secondary_profiles: Vec<String> = Vec::new();
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+
+        // Check active Device Owner (applies device-wide including User 0).
+        if let Some(after) = trimmed.strip_prefix("Device Owner:") {
+            let val = after.trim();
+            let is_empty_marker = val.eq_ignore_ascii_case("null")
+                || val.eq_ignore_ascii_case("(none)")
+                || val.eq_ignore_ascii_case("none");
+            if !val.is_empty() && !is_empty_marker {
+                return MdmPolicyStatus::BlockingUser0("Device Owner".into());
+            }
+            if val.is_empty() {
+                // Android prints `Device Owner:` followed by indented `admin=ComponentInfo{...}`
+                if let Some(next_line) = lines.get(idx + 1) {
+                    let next_trim = next_line.trim();
+                    let indented = next_line.starts_with(' ') || next_line.starts_with('\t');
+                    if indented
+                        && (next_trim.starts_with("admin=")
+                            || next_trim.contains("ComponentInfo{"))
+                    {
+                        return MdmPolicyStatus::BlockingUser0("Device Owner".into());
+                    }
+                }
+            }
+        }
+
+        // Check Profile Owner (User <N>):
+        if let Some(rest) = trimmed.strip_prefix("Profile Owner (")
+            && let Some(end_paren) = rest.find(')')
+        {
+            let inside = rest[..end_paren].trim();
+            let user_id = inside
+                .split_whitespace()
+                .last()
+                .and_then(|s| s.parse::<u32>().ok());
+            match user_id {
+                Some(0) => {
+                    return MdmPolicyStatus::BlockingUser0("Profile Owner (User 0)".into());
+                }
+                Some(uid) => {
+                    let lookahead = lines
+                        .get(idx..std::cmp::min(idx + 4, lines.len()))
+                        .map(|s| s.join(" ").to_lowercase())
+                        .unwrap_or_default();
+                    let label = if uid == 150
+                        || lookahead.contains("securefolder")
+                        || lookahead.contains("knox")
+                    {
+                        format!("User {uid} / Samsung Secure Folder")
+                    } else {
+                        format!("User {uid} / Work Profile")
+                    };
+                    if !secondary_profiles.contains(&label) {
+                        secondary_profiles.push(label);
+                    }
+                }
+                None => {
+                    return MdmPolicyStatus::BlockingUser0(format!("Profile Owner ({inside})"));
+                }
+            }
+        }
+    }
+
+    if !secondary_profiles.is_empty() {
+        MdmPolicyStatus::SecondaryProfileOnly(secondary_profiles)
+    } else {
+        MdmPolicyStatus::None
+    }
+}
+
+/// Reports whether `pm` output actually contains an Android binder/shell exception
+/// (for instance `SecurityException: Shell does not have permission to access user 150`).
+pub fn pm_output_has_shell_exception(output: &str) -> bool {
+    let lower = output.to_lowercase();
+    lower.contains("securityexception")
+        || lower.contains("exception occurred while executing")
+        || lower.contains("permission denial")
+}
+
+/// Reports whether a `pm uninstall -k --user 0` failure on a system package
+/// indicates an OEM-protected system stub where `pm disable-user --user 0`
+/// should be attempted automatically.
+pub fn should_fallback_to_disable(output: &str) -> bool {
+    let lower = output.to_lowercase();
+    lower.contains("failure [-1000]")
+        || lower.contains("delete_failed_internal_error")
+        || lower.contains("uninstall_failed_internal_error")
+        || lower.contains("delete_failed_user_restricted")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2109,5 +2378,62 @@ mod tests {
         assert!(is_safe_cache_delete_path("/sdcard/DCIM/.thumbnails"));
         assert!(!is_safe_cache_delete_path("/sdcard/DCIM/Camera"));
         assert!(!is_safe_cache_delete_path("/sdcard/../system/cache"));
+    }
+
+    #[test]
+    fn distinguishes_samsung_secure_folder_from_blocking_mdm() {
+        let samsung_knox = "\
+Current Device Policy Manager state:
+  Enabled Device Admins (User 0, provisioningState: 0):
+  Device Owner: null
+  Profile Owner (User 150):
+    admin=ComponentInfo{com.samsung.knox.securefolder/com.samsung.knox.securefolder.core.SecureFolderAdminReceiver}
+    name=Secure Folder
+";
+        assert_eq!(
+            detect_mdm_policy(samsung_knox),
+            MdmPolicyStatus::SecondaryProfileOnly(vec![
+                "User 150 / Samsung Secure Folder".into()
+            ])
+        );
+
+        let real_do = "\
+  Device Owner:
+    admin=ComponentInfo{com.company.mdm/com.company.mdm.AdminReceiver}
+";
+        assert!(matches!(
+            detect_mdm_policy(real_do),
+            MdmPolicyStatus::BlockingUser0(_)
+        ));
+
+        let user0_po = "\
+  Profile Owner (User 0):
+    admin=ComponentInfo{com.google.android.gms.supervision/.Receiver}
+";
+        assert!(matches!(
+            detect_mdm_policy(user0_po),
+            MdmPolicyStatus::BlockingUser0(_)
+        ));
+
+        let clean = "  Device Owner: null\n  Enabled Device Admins (User 0):\n";
+        assert_eq!(detect_mdm_policy(clean), MdmPolicyStatus::None);
+    }
+
+    #[test]
+    fn detects_shell_security_exception_and_miui_disable_fallback() {
+        let samsung_err = "Exception occurred while executing 'list':\njava.lang.SecurityException: Shell does not have permission to access user 150";
+        assert!(pm_output_has_shell_exception(samsung_err));
+        assert!(!pm_output_has_shell_exception(
+            "package:/system/app/Demo/Demo.apk=com.demo.app"
+        ));
+
+        assert!(should_fallback_to_disable("Failure [-1000]"));
+        assert!(should_fallback_to_disable(
+            "Failure [DELETE_FAILED_INTERNAL_ERROR]"
+        ));
+        assert!(!should_fallback_to_disable("Success"));
+        assert!(!should_fallback_to_disable(
+            "Failure [not installed for 0]"
+        ));
     }
 }

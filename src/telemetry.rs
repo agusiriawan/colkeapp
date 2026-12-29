@@ -662,6 +662,12 @@ pub fn classify_action_failure(
             "pm uninstall --user 0 failed with DELETE_FAILED_INTERNAL_ERROR",
         );
     }
+    if lower.contains("failure [-1000]") {
+        return (
+            "PM_UNINSTALL_PROTECTED_STUB",
+            "pm uninstall --user 0 failed with Failure [-1000]",
+        );
+    }
     if lower.contains("delete_failed_device_policy_manager") || lower.contains("device owner") {
         return (
             "PM_BLOCKED_BY_MDM",
