@@ -143,6 +143,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.4.2",
+        date: "2026-12-29",
+        headline_id: "Fix Fallback Preload OEM (Facemoji HyperOS & ColorOS), Deteksi ADB Portable & Label ROM Rapi",
+        headline_en: "Fix OEM Preload Fallback (HyperOS Facemoji & ColorOS), Portable ADB Discovery & Clean ROM Labels",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Perluasan fallback otomatis `pm uninstall -k` -> `pm disable-user --user 0` untuk paket preload OEM non-sistem / ter-update di `/data/app` (seperti `com.preff.kb.xm` Facemoji Keyboard di HyperOS 2.0 dan `com.nearme.gamecenter` di ColorOS) yang menolak uninstall dengan `Failure [-1000]` atau `DELETE_FAILED_INTERNAL_ERROR`.",
+                text_en: "Expanded automatic `pm uninstall -k` -> `pm disable-user --user 0` fallback to cover non-system and updated OEM preloads in `/data/app` (such as `com.preff.kb.xm` Facemoji Keyboard on HyperOS 2.0 and `com.nearme.gamecenter` on ColorOS) when rejected with `Failure [-1000]` or `DELETE_FAILED_INTERNAL_ERROR`.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Pencarian binary ADB otomatis kini ikut mengecek folder portable di samping executable (`platform-tools/adb.exe`) serta lokasi umum Windows (`C:\\platform-tools`, Scoop, Chocolatey).",
+                text_en: "Automatic ADB binary discovery now also checks portable directories beside the executable (`platform-tools/adb.exe`) and common Windows paths (`C:\\platform-tools`, Scoop, Chocolatey).",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Format label ROM lebih rapi untuk Samsung One UI (`6.1` / `7.0`), ColorOS / Realme UI / OxygenOS, dan Vivo Funtouch OS, serta data perangkat `Unauthorized` tidak lagi mengotori analitik perangkat.",
+                text_en: "Cleaner ROM version formatting for Samsung One UI (`6.1` / `7.0`), ColorOS / Realme UI / OxygenOS, and Vivo Funtouch OS, plus cleaner `ADB_UNAUTHORIZED` telemetry without empty device placeholders.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.4.1",
         date: "2026-12-29",
         headline_id: "Fix Scan Samsung Secure Folder (User 150), Deteksi MDM Akurat & Auto-Fallback Disable MIUI",

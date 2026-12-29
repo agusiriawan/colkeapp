@@ -234,6 +234,13 @@ const KNOWN_DB: &[RawMeta] = &[
         safety: SafetyTier::Safe,
         desc: "Game puzzle yang terinstal otomatis melalui GetApps.",
     },
+    RawMeta {
+        pkg: "com.preff.kb.xm",
+        label: "Facemoji / Emoji Keyboard (Xiaomi Preload)",
+        cat: PackageCategory::PartnerBloat,
+        safety: SafetyTier::Safe,
+        desc: "Keyboard Emoji/Facemoji preload partner Xiaomi (sering dilindungi Failure [-1000]). Pastikan Gboard atau keyboard lain tetap aktif; otomatis di-disable jika uninstall ditolak OEM.",
+    },
     // ==================== XIAOMI / HYPEROS ADS, TELEMETRY & OEM BLOAT ====================
     RawMeta {
         pkg: "com.miui.msa.global",

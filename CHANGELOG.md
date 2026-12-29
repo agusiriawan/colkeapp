@@ -2,6 +2,13 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.4.2] - 2026-12-29
+
+### Fixed
+- **Protected OEM Preload Fallback for Non-System / Updated Apps (`src/adb.rs`, `src/presets.rs`)**: Removed the `is_system`-only restriction on the automatic `Failure [-1000]` / `DELETE_FAILED_INTERNAL_ERROR` fallback so preloaded OEM packages in `/data/app` (such as Xiaomi HyperOS `com.preff.kb.xm` Facemoji/Emoji Keyboard or updated ColorOS `com.nearme.gamecenter`) automatically try `pm uninstall -k --user 0` and then fall back to `pm disable-user --user 0`, preserving full error details in both `Ok` and `Err` branches. Cataloged `com.preff.kb.xm` clearly as *Facemoji / Emoji Keyboard (Xiaomi Preload)*.
+- **Portable & Windows ADB Discovery (`src/adb.rs`)**: `find_adb_binary()` now also probes `<exe_dir>/adb(.exe)`, `<exe_dir>/platform-tools/adb(.exe)`, and common Windows locations (`C:\platform-tools\adb.exe`, Scoop, Chocolatey) before falling back to `PATH`.
+- **Cleaner Device & ROM Telemetry (`src/app.rs`, `src/adb.rs`)**: `ADB_UNAUTHORIZED` events no longer emit empty `Unauthorized` placeholder device snapshots; improved human-readable ROM labels for Samsung One UI (`60100` → `Samsung One UI 6.1`, `70000` → `7.0`), ColorOS / Realme UI / OxygenOS, and Vivo Funtouch OS.
+
 ## [1.4.1] - 2026-12-29
 
 ### Fixed

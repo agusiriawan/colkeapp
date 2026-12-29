@@ -1822,8 +1822,8 @@ impl ColkeApp {
                                     message: "RSA debugging prompt not yet accepted on phone."
                                         .into(),
                                     stack_trace: String::new(),
-                                    device: Some(dev_snap),
-                                    tags: vec![brand_tag, "adb".into(), "unauthorized".into()],
+                                    device: None,
+                                    tags: vec!["adb".into(), "unauthorized".into()],
                                     payload: Some(json!({
                                         "wireless": info.serial.contains(':'),
                                         "connection_state": info.connection_state.label(),

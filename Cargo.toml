@@ -1,6 +1,6 @@
 [package]
 name = "colke-app"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 description = "ColkeApp — Open-Source Cross-Platform Android Debloater Desktop App (Pure Rust)"
 license = "MIT"

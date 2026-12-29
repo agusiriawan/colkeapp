@@ -858,68 +858,21 @@ impl AdbClient {
                     }
                 };
 
-                // Automatic safe fallback for protected OEM system stubs (e.g. Xiaomi MIUI
-                // `Failure [-1000]` on com.miui.android.fashiongallery or HyperOS
-                // `DELETE_FAILED_INTERNAL_ERROR`): try `pm disable-user --user 0` instead.
+                // Automatic safe fallback for OEM-protected packages (both system stubs such as
+                // MIUI `com.miui.android.fashiongallery` / ColorOS `com.nearme.gamecenter` AND
+                // preloaded `/data/app` OEM packages like Xiaomi `com.preff.kb.xm` that reject
+                // `pm uninstall --user 0` with `Failure [-1000]` or `DELETE_FAILED_INTERNAL_ERROR`).
                 if !ok
                     && action == DebloatAction::UninstallUser0
-                    && entry.is_system
                     && should_fallback_to_disable(&trimmed)
                 {
-                    match self.shell(
+                    return self.try_protected_uninstall_fallback(
                         serial,
-                        &["pm", "disable-user", "--user", "0", &entry.package_name],
-                    ) {
-                        Ok(dis_out) => {
-                            let dis_trim = dis_out.trim();
-                            let dis_low = dis_trim.to_lowercase();
-                            if dis_low.contains("new state: disabled")
-                                || dis_low.contains("success")
-                            {
-                                return ActionResultRecord {
-                                    package_name: entry.package_name.clone(),
-                                    label,
-                                    action: DebloatAction::Disable,
-                                    success: true,
-                                    raw_output: format!(
-                                        "Uninstall -k ditolak OEM ({trimmed}) -> otomatis fallback Disable berhasil: {dis_trim}"
-                                    ),
-                                    is_system: entry.is_system,
-                                    restored: false,
-                                    backup_apk_dir,
-                                    size_bytes: entry.apk_size_bytes,
-                                };
-                            }
-                            return ActionResultRecord {
-                                package_name: entry.package_name.clone(),
-                                label,
-                                action,
-                                success: false,
-                                raw_output: format!(
-                                    "{trimmed} | fallback disable-user gagal: {dis_trim}"
-                                ),
-                                is_system: entry.is_system,
-                                restored: false,
-                                backup_apk_dir,
-                                size_bytes: entry.apk_size_bytes,
-                            };
-                        }
-                        Err(dis_err) => {
-                            return ActionResultRecord {
-                                package_name: entry.package_name.clone(),
-                                label,
-                                action,
-                                success: false,
-                                raw_output: format!(
-                                    "{trimmed} | fallback disable-user error: {dis_err}"
-                                ),
-                                is_system: entry.is_system,
-                                restored: false,
-                                backup_apk_dir,
-                                size_bytes: entry.apk_size_bytes,
-                            };
-                        }
-                    }
+                        entry,
+                        label,
+                        &trimmed,
+                        backup_apk_dir,
+                    );
                 }
 
                 ActionResultRecord {
@@ -939,31 +892,14 @@ impl AdbClient {
                 }
             }
             Err(err) => {
-                if action == DebloatAction::UninstallUser0
-                    && entry.is_system
-                    && should_fallback_to_disable(&err)
-                    && let Ok(dis_out) = self.shell(
+                if action == DebloatAction::UninstallUser0 && should_fallback_to_disable(&err) {
+                    return self.try_protected_uninstall_fallback(
                         serial,
-                        &["pm", "disable-user", "--user", "0", &entry.package_name],
-                    )
-                {
-                    let dis_trim = dis_out.trim();
-                    let dis_low = dis_trim.to_lowercase();
-                    if dis_low.contains("new state: disabled") || dis_low.contains("success") {
-                        return ActionResultRecord {
-                            package_name: entry.package_name.clone(),
-                            label,
-                            action: DebloatAction::Disable,
-                            success: true,
-                            raw_output: format!(
-                                "Uninstall -k ditolak OEM ({err}) -> otomatis fallback Disable berhasil: {dis_trim}"
-                            ),
-                            is_system: entry.is_system,
-                            restored: false,
-                            backup_apk_dir,
-                            size_bytes: entry.apk_size_bytes,
-                        };
-                    }
+                        entry,
+                        label,
+                        &err,
+                        backup_apk_dir,
+                    );
                 }
                 ActionResultRecord {
                     package_name: entry.package_name.clone(),
@@ -977,6 +913,91 @@ impl AdbClient {
                     size_bytes: entry.apk_size_bytes,
                 }
             }
+        }
+    }
+
+    /// Fallback sequence when `pm uninstall --user 0` is rejected by an OEM protection guard
+    /// (`Failure [-1000]`, `DELETE_FAILED_INTERNAL_ERROR`, `DELETE_FAILED_USER_RESTRICTED`).
+    /// For non-system OEM preloads (e.g. `/data/app` updates or GetApps preloads like
+    /// `com.preff.kb.xm`), tries `pm uninstall -k --user 0` first before falling back to
+    /// `pm disable-user --user 0`, preserving full diagnostics if all fallbacks fail.
+    fn try_protected_uninstall_fallback(
+        &self,
+        serial: &str,
+        entry: &PackageEntry,
+        label: String,
+        original_err: &str,
+        backup_apk_dir: Option<String>,
+    ) -> ActionResultRecord {
+        if !entry.is_system
+            && let Ok(k_out) = self.shell(
+                serial,
+                &["pm", "uninstall", "-k", "--user", "0", &entry.package_name],
+            )
+        {
+            let k_trim = k_out.trim();
+            if k_trim.to_lowercase().contains("success") {
+                return ActionResultRecord {
+                    package_name: entry.package_name.clone(),
+                    label,
+                    action: DebloatAction::UninstallUser0,
+                    success: true,
+                    raw_output: format!(
+                        "Uninstall ditolak OEM ({original_err}) -> otomatis fallback uninstall -k berhasil: {k_trim}"
+                    ),
+                    is_system: entry.is_system,
+                    restored: false,
+                    backup_apk_dir,
+                    size_bytes: entry.apk_size_bytes,
+                };
+            }
+        }
+
+        match self.shell(
+            serial,
+            &["pm", "disable-user", "--user", "0", &entry.package_name],
+        ) {
+            Ok(dis_out) => {
+                let dis_trim = dis_out.trim();
+                let dis_low = dis_trim.to_lowercase();
+                if dis_low.contains("new state: disabled") || dis_low.contains("success") {
+                    return ActionResultRecord {
+                        package_name: entry.package_name.clone(),
+                        label,
+                        action: DebloatAction::Disable,
+                        success: true,
+                        raw_output: format!(
+                            "Uninstall ditolak OEM ({original_err}) -> otomatis fallback Disable berhasil: {dis_trim}"
+                        ),
+                        is_system: entry.is_system,
+                        restored: false,
+                        backup_apk_dir,
+                        size_bytes: entry.apk_size_bytes,
+                    };
+                }
+                ActionResultRecord {
+                    package_name: entry.package_name.clone(),
+                    label,
+                    action: DebloatAction::UninstallUser0,
+                    success: false,
+                    raw_output: format!("{original_err} | fallback disable-user gagal: {dis_trim}"),
+                    is_system: entry.is_system,
+                    restored: false,
+                    backup_apk_dir,
+                    size_bytes: entry.apk_size_bytes,
+                }
+            }
+            Err(dis_err) => ActionResultRecord {
+                package_name: entry.package_name.clone(),
+                label,
+                action: DebloatAction::UninstallUser0,
+                success: false,
+                raw_output: format!("{original_err} | fallback disable-user error: {dis_err}"),
+                is_system: entry.is_system,
+                restored: false,
+                backup_apk_dir,
+                size_bytes: entry.apk_size_bytes,
+            },
         }
     }
 
@@ -1479,14 +1500,34 @@ pub fn collect_apk_files(dir: &Path) -> Vec<String> {
     apks
 }
 
-/// Cross-platform ADB binary discovery (ColkeApp managed > macOS/Windows/Linux SDK > PATH).
+/// Cross-platform ADB binary discovery (ColkeApp managed > portable beside exe > SDK > PATH).
 pub fn find_adb_binary() -> Option<String> {
     let managed = managed_adb_path();
     if managed.is_file() {
         return Some(managed.to_string_lossy().to_string());
     }
 
+    let bin_name = if cfg!(target_os = "windows") {
+        "adb.exe"
+    } else {
+        "adb"
+    };
+
     let mut candidates = Vec::new();
+    // Portable bundle support: check beside the running executable first.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join(bin_name).to_string_lossy().to_string());
+        candidates.push(
+            exe_dir
+                .join("platform-tools")
+                .join(bin_name)
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+
     if let Some(home) = dirs::home_dir() {
         #[cfg(target_os = "macos")]
         {
@@ -1511,6 +1552,11 @@ pub fn find_adb_binary() -> Option<String> {
                     .to_string_lossy()
                     .to_string(),
             );
+            candidates.push(
+                home.join("scoop\\shims\\adb.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            );
         }
         #[cfg(target_os = "linux")]
         {
@@ -1521,6 +1567,12 @@ pub fn find_adb_binary() -> Option<String> {
             );
         }
     }
+
+    #[cfg(target_os = "windows")]
+    candidates.extend([
+        "C:\\platform-tools\\adb.exe".to_string(),
+        "C:\\ProgramData\\chocolatey\\bin\\adb.exe".to_string(),
+    ]);
 
     #[cfg(target_os = "macos")]
     candidates.extend([
@@ -1696,7 +1748,10 @@ fn detect_os_flavor(
     if let Some(oneui) = props.get("ro.build.version.oneui")
         && !oneui.is_empty()
     {
-        return (OsFlavor::OneUi, format!("Samsung One UI ({oneui})"));
+        return (
+            OsFlavor::OneUi,
+            format!("Samsung One UI {}", format_oneui_version(oneui)),
+        );
     }
     if brand_l.contains("samsung") {
         return (OsFlavor::OneUi, format!("Samsung One UI ({incremental})"));
@@ -1710,16 +1765,48 @@ fn detect_os_flavor(
         return (OsFlavor::Transsion, format!("Transsion XOS/HiOS ({os})"));
     }
     if brand_l.contains("oppo") || brand_l.contains("realme") || brand_l.contains("oneplus") {
-        return (
-            OsFlavor::ColorOs,
-            format!("ColorOS / OxygenOS ({incremental})"),
+        let rom = first_nonempty_prop(
+            props,
+            &[
+                "ro.build.version.realmeui",
+                "ro.build.version.oplusrom",
+                "ro.build.version.opporom",
+                "ro.oxygen.version",
+                "ro.rom.version",
+            ],
         );
+        let label = if brand_l.contains("realme") {
+            "Realme UI"
+        } else if brand_l.contains("oneplus") {
+            "OxygenOS"
+        } else {
+            "ColorOS"
+        };
+        let disp = match rom {
+            Some(v) => format!("{label} {v}"),
+            None => format!("{label} ({incremental})"),
+        };
+        return (OsFlavor::ColorOs, disp);
     }
     if brand_l.contains("vivo") || brand_l.contains("iqoo") {
-        return (
-            OsFlavor::FuntouchOs,
-            format!("Vivo Funtouch OS ({incremental})"),
+        let rom = first_nonempty_prop(
+            props,
+            &[
+                "ro.vivo.os.build.display.id",
+                "ro.iqoo.os.build.display.id",
+                "ro.vivo.os.version",
+            ],
         );
+        let disp = match rom {
+            Some(v)
+                if v.to_lowercase().contains("funtouch") || v.to_lowercase().contains("origin") =>
+            {
+                v.to_string()
+            }
+            Some(v) => format!("Vivo Funtouch OS {v}"),
+            None => format!("Vivo Funtouch OS ({incremental})"),
+        };
+        return (OsFlavor::FuntouchOs, disp);
     }
     if brand_l.contains("motorola") || brand_l.contains("moto") {
         return (OsFlavor::Motorola, format!("Motorola ({incremental})"));
@@ -1734,6 +1821,31 @@ fn detect_os_flavor(
         );
     }
     (OsFlavor::Other, format!("{brand} ({incremental})"))
+}
+
+fn first_nonempty_prop<'a>(props: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|k| props.get(*k))
+        .map(|v| v.trim())
+        .find(|v| !v.is_empty())
+}
+
+/// Formats Samsung's numeric `ro.build.version.oneui` value (e.g. `60100` -> `6.1`,
+/// `60101` -> `6.1.1`, `70000` -> `7.0`) into a clean human-readable label.
+pub fn format_oneui_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(n) = trimmed.parse::<u32>()
+        && n >= 10_000
+    {
+        let major = n / 10_000;
+        let minor = (n % 10_000) / 100;
+        let patch = n % 100;
+        if patch > 0 {
+            return format!("{major}.{minor}.{patch}");
+        }
+        return format!("{major}.{minor}");
+    }
+    trimmed.to_string()
 }
 
 fn parse_users(output: &str) -> Vec<UserProfileInfo> {
@@ -2209,8 +2321,7 @@ pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
                     let next_trim = next_line.trim();
                     let indented = next_line.starts_with(' ') || next_line.starts_with('\t');
                     if indented
-                        && (next_trim.starts_with("admin=")
-                            || next_trim.contains("ComponentInfo{"))
+                        && (next_trim.starts_with("admin=") || next_trim.contains("ComponentInfo{"))
                     {
                         return MdmPolicyStatus::BlockingUser0("Device Owner".into());
                     }
@@ -2316,6 +2427,31 @@ mod tests {
         let p2 = HashMap::new();
         let (fl2, _) = detect_os_flavor(&p2, "Infinix", "X6833-V123");
         assert_eq!(fl2, OsFlavor::Transsion);
+
+        // Samsung One UI numeric version formatting (60100 -> 6.1, 70000 -> 7.0, 60101 -> 6.1.1).
+        let mut p_oneui = HashMap::new();
+        p_oneui.insert("ro.build.version.oneui".into(), "60100".into());
+        let (fl3, disp3) = detect_os_flavor(&p_oneui, "samsung", "M236BXXU");
+        assert_eq!(fl3, OsFlavor::OneUi);
+        assert_eq!(disp3, "Samsung One UI 6.1");
+        assert_eq!(format_oneui_version("70000"), "7.0");
+        assert_eq!(format_oneui_version("60101"), "6.1.1");
+
+        // ColorOS / Realme UI / Funtouch OS prefer readable ROM props over raw timestamps.
+        let mut p_oppo = HashMap::new();
+        p_oppo.insert("ro.build.version.opporom".into(), "V6.1.2".into());
+        let (fl4, disp4) = detect_os_flavor(&p_oppo, "OPPO", "1642488389");
+        assert_eq!(fl4, OsFlavor::ColorOs);
+        assert_eq!(disp4, "ColorOS V6.1.2");
+
+        let mut p_vivo = HashMap::new();
+        p_vivo.insert(
+            "ro.vivo.os.build.display.id".into(),
+            "Funtouch OS_12".into(),
+        );
+        let (fl5, disp5) = detect_os_flavor(&p_vivo, "vivo", "compiler02091803");
+        assert_eq!(fl5, OsFlavor::FuntouchOs);
+        assert_eq!(disp5, "Funtouch OS_12");
     }
 
     #[test]
@@ -2392,9 +2528,7 @@ Current Device Policy Manager state:
 ";
         assert_eq!(
             detect_mdm_policy(samsung_knox),
-            MdmPolicyStatus::SecondaryProfileOnly(vec![
-                "User 150 / Samsung Secure Folder".into()
-            ])
+            MdmPolicyStatus::SecondaryProfileOnly(vec!["User 150 / Samsung Secure Folder".into()])
         );
 
         let real_do = "\
@@ -2432,8 +2566,6 @@ Current Device Policy Manager state:
             "Failure [DELETE_FAILED_INTERNAL_ERROR]"
         ));
         assert!(!should_fallback_to_disable("Success"));
-        assert!(!should_fallback_to_disable(
-            "Failure [not installed for 0]"
-        ));
+        assert!(!should_fallback_to_disable("Failure [not installed for 0]"));
     }
 }
