@@ -122,6 +122,13 @@ const KNOWN_DB: &[RawMeta] = &[
         desc: "Pengelola baterai & refresh rate layar. Menghapus bisa merusak pengaturan layar.",
     },
     RawMeta {
+        pkg: "com.google.android.devicelockcontroller",
+        label: "Device Lock Controller",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan Device Lock Controller. Menghapus/menonaktifkan di HyperOS 3 dapat membuat system_server crash saat boot (bootloop).",
+    },
+    RawMeta {
         pkg: "com.google.android.gms",
         label: "Google Play Services",
         cat: PackageCategory::SystemCore,
@@ -1136,6 +1143,16 @@ mod tests {
         let meta = lookup_package_meta_with_uad("com.miui.securitycenter", &fake_uad).unwrap();
         assert!(meta.safety.is_blocked());
         assert!(!meta.from_uad);
+    }
+
+    #[test]
+    fn device_lock_controller_is_blocked() {
+        assert!(
+            lookup_package_meta("com.google.android.devicelockcontroller")
+                .unwrap()
+                .safety
+                .is_blocked()
+        );
     }
 
     #[test]
