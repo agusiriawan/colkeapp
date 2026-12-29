@@ -802,11 +802,25 @@ impl AdbClient {
                 serial,
                 &["pm", "disable-user", "--user", "0", &entry.package_name],
             ),
-            DebloatAction::Enable => self.shell(
-                serial,
-                &["pm", "enable", "--user", "0", &entry.package_name],
-            ),
+            DebloatAction::Enable => {
+                let lifted = self.lift_soft_freeze(serial, &entry.package_name);
+                match self.shell(
+                    serial,
+                    &["pm", "enable", "--user", "0", &entry.package_name],
+                ) {
+                    Ok(out) if !should_fallback_to_disable(&out) => Ok(out),
+                    Ok(out) if lifted => Ok(format!(
+                        "Soft-Freeze dicabut (success; OEM mengunci pm enable: {})",
+                        out.trim()
+                    )),
+                    Err(err) if lifted && should_fallback_to_disable(&err) => Ok(format!(
+                        "Soft-Freeze dicabut (success; OEM mengunci pm enable: {err})"
+                    )),
+                    other => other,
+                }
+            }
             DebloatAction::RestoreExisting => {
+                let _ = self.lift_soft_freeze(serial, &entry.package_name);
                 let first = self.shell(
                     serial,
                     &[
@@ -858,17 +872,23 @@ impl AdbClient {
                     }
                 };
 
-                // Automatic safe fallback for OEM-protected packages (both system stubs such as
-                // MIUI `com.miui.android.fashiongallery` / ColorOS `com.nearme.gamecenter` AND
-                // preloaded `/data/app` OEM packages like Xiaomi `com.preff.kb.xm` that reject
-                // `pm uninstall --user 0` with `Failure [-1000]` or `DELETE_FAILED_INTERNAL_ERROR`).
+                // Automatic 3-tier safe fallback for OEM-protected packages:
+                // 1) Non-system preloads (`com.preff.kb.xm` on HyperOS): try `pm uninstall -k`
+                // 2) System stubs (`com.miui.android.fashiongallery`, `com.nearme.gamecenter`): try `pm disable-user`
+                // 3) Hard-locked `non-disable` / `protected` OEM packages (e.g. Motorola Android 15
+                //    `com.amazon.appmanager` returning `Failure: package is non-disable`):
+                //    automatically Soft-Freeze (force-stop + clear + appops background/wakelock ignore + standby restricted).
                 if !ok
-                    && action == DebloatAction::UninstallUser0
+                    && matches!(
+                        action,
+                        DebloatAction::UninstallUser0 | DebloatAction::Disable
+                    )
                     && should_fallback_to_disable(&trimmed)
                 {
                     return self.try_protected_uninstall_fallback(
                         serial,
                         entry,
+                        action,
                         label,
                         &trimmed,
                         backup_apk_dir,
@@ -892,10 +912,15 @@ impl AdbClient {
                 }
             }
             Err(err) => {
-                if action == DebloatAction::UninstallUser0 && should_fallback_to_disable(&err) {
+                if matches!(
+                    action,
+                    DebloatAction::UninstallUser0 | DebloatAction::Disable
+                ) && should_fallback_to_disable(&err)
+                {
                     return self.try_protected_uninstall_fallback(
                         serial,
                         entry,
+                        action,
                         label,
                         &err,
                         backup_apk_dir,
@@ -916,20 +941,74 @@ impl AdbClient {
         }
     }
 
-    /// Fallback sequence when `pm uninstall --user 0` is rejected by an OEM protection guard
-    /// (`Failure [-1000]`, `DELETE_FAILED_INTERNAL_ERROR`, `DELETE_FAILED_USER_RESTRICTED`).
-    /// For non-system OEM preloads (e.g. `/data/app` updates or GetApps preloads like
-    /// `com.preff.kb.xm`), tries `pm uninstall -k --user 0` first before falling back to
-    /// `pm disable-user --user 0`, preserving full diagnostics if all fallbacks fail.
+    /// Lifts any Soft-Freeze restrictions (`pm unsuspend`, `appops default`, `standby-bucket active`)
+    /// so 1-Click Restore works seamlessly for OEM-locked packages that were soft-frozen.
+    fn lift_soft_freeze(&self, serial: &str, pkg: &str) -> bool {
+        let unsuspended =
+            shell_cmd_succeeded(&self.shell(serial, &["pm", "unsuspend", "--user", "0", pkg]));
+        let bg_std = shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                pkg,
+                "RUN_IN_BACKGROUND",
+                "default",
+            ],
+        ));
+        let bg_any = shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                pkg,
+                "RUN_ANY_IN_BACKGROUND",
+                "default",
+            ],
+        ));
+        let _ = self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                pkg,
+                "WAKE_LOCK",
+                "default",
+            ],
+        );
+        let bucket =
+            shell_cmd_succeeded(&self.shell(serial, &["am", "set-standby-bucket", pkg, "active"]));
+        bg_any || bg_std || unsuspended || bucket
+    }
+
+    /// 3-tier fallback sequence when `pm uninstall --user 0` or `pm disable-user --user 0` is
+    /// rejected by an OEM protection lock (`Failure [-1000]`, `DELETE_FAILED_INTERNAL_ERROR`,
+    /// `Failure: package is non-disable`, `package is protected`):
+    /// 1) For non-system OEM preloads (`!is_system`), try `pm uninstall -k --user 0`.
+    /// 2) Try `pm disable-user --user 0`.
+    /// 3) If both uninstall & disable are hard-locked by the ROM, apply a reversible Soft-Freeze
+    ///    (`am force-stop` + `appops` background/wakelock ignore + `standby-bucket restricted` +
+    ///    best-effort `pm clear` & `pm suspend`).
     fn try_protected_uninstall_fallback(
         &self,
         serial: &str,
         entry: &PackageEntry,
+        original_action: DebloatAction,
         label: String,
         original_err: &str,
         backup_apk_dir: Option<String>,
     ) -> ActionResultRecord {
-        if !entry.is_system
+        if original_action == DebloatAction::UninstallUser0
+            && !entry.is_system
             && let Ok(k_out) = self.shell(
                 serial,
                 &["pm", "uninstall", "-k", "--user", "0", &entry.package_name],
@@ -953,51 +1032,157 @@ impl AdbClient {
             }
         }
 
-        match self.shell(
-            serial,
-            &["pm", "disable-user", "--user", "0", &entry.package_name],
-        ) {
-            Ok(dis_out) => {
-                let dis_trim = dis_out.trim();
-                let dis_low = dis_trim.to_lowercase();
-                if dis_low.contains("new state: disabled") || dis_low.contains("success") {
-                    return ActionResultRecord {
-                        package_name: entry.package_name.clone(),
-                        label,
-                        action: DebloatAction::Disable,
-                        success: true,
-                        raw_output: format!(
-                            "Uninstall ditolak OEM ({original_err}) -> otomatis fallback Disable berhasil: {dis_trim}"
-                        ),
-                        is_system: entry.is_system,
-                        restored: false,
-                        backup_apk_dir,
-                        size_bytes: entry.apk_size_bytes,
-                    };
+        let mut disable_err_detail = String::new();
+        if original_action == DebloatAction::UninstallUser0 {
+            match self.shell(
+                serial,
+                &["pm", "disable-user", "--user", "0", &entry.package_name],
+            ) {
+                Ok(dis_out) => {
+                    let dis_trim = dis_out.trim();
+                    let dis_low = dis_trim.to_lowercase();
+                    if dis_low.contains("new state: disabled") || dis_low.contains("success") {
+                        return ActionResultRecord {
+                            package_name: entry.package_name.clone(),
+                            label,
+                            action: DebloatAction::Disable,
+                            success: true,
+                            raw_output: format!(
+                                "Uninstall ditolak OEM ({original_err}) -> otomatis fallback Disable berhasil: {dis_trim}"
+                            ),
+                            is_system: entry.is_system,
+                            restored: false,
+                            backup_apk_dir,
+                            size_bytes: entry.apk_size_bytes,
+                        };
+                    }
+                    disable_err_detail = dis_trim.to_string();
                 }
-                ActionResultRecord {
-                    package_name: entry.package_name.clone(),
-                    label,
-                    action: DebloatAction::UninstallUser0,
-                    success: false,
-                    raw_output: format!("{original_err} | fallback disable-user gagal: {dis_trim}"),
-                    is_system: entry.is_system,
-                    restored: false,
-                    backup_apk_dir,
-                    size_bytes: entry.apk_size_bytes,
+                Err(dis_err) => {
+                    disable_err_detail = dis_err;
                 }
             }
-            Err(dis_err) => ActionResultRecord {
+        }
+
+        // Tier 3: Reversible Soft-Freeze when OEM marks the package strictly `non-disable` /
+        // protected against both uninstall and disable-user (e.g. Motorola Android 15 `com.amazon.appmanager`,
+        // which also rejects `am force-stop` with `Failure: package is non-forcestop`).
+        let stopped =
+            shell_cmd_succeeded(&self.shell(serial, &["am", "force-stop", &entry.package_name]));
+        let killed = if !stopped {
+            shell_cmd_succeeded(&self.shell(serial, &["am", "kill", &entry.package_name]))
+        } else {
+            false
+        };
+        let bg_any = shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                &entry.package_name,
+                "RUN_ANY_IN_BACKGROUND",
+                "ignore",
+            ],
+        ));
+        let bg_std = shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                &entry.package_name,
+                "RUN_IN_BACKGROUND",
+                "ignore",
+            ],
+        ));
+        let bg_restricted = bg_any || bg_std;
+        let _ = self.shell(
+            serial,
+            &[
+                "cmd",
+                "appops",
+                "set",
+                "--user",
+                "0",
+                &entry.package_name,
+                "WAKE_LOCK",
+                "ignore",
+            ],
+        );
+        let bucket_ok = shell_cmd_succeeded(&self.shell(
+            serial,
+            &[
+                "am",
+                "set-standby-bucket",
+                &entry.package_name,
+                "restricted",
+            ],
+        ));
+        let cleared = self
+            .shell(serial, &["pm", "clear", "--user", "0", &entry.package_name])
+            .is_ok_and(|o| o.to_lowercase().contains("success"));
+        let suspended = self
+            .shell(
+                serial,
+                &["pm", "suspend", "--user", "0", &entry.package_name],
+            )
+            .is_ok_and(|o| pm_suspend_succeeded(&o));
+
+        if bg_restricted || cleared || suspended || (stopped && bucket_ok) {
+            let mut applied = Vec::new();
+            if stopped {
+                applied.push("force-stop");
+            } else if killed {
+                applied.push("kill");
+            }
+            if bg_restricted {
+                applied.push("background/wakelock ignore");
+            }
+            if cleared {
+                applied.push("clear data");
+            }
+            if bucket_ok {
+                applied.push("standby restricted");
+            }
+            if suspended {
+                applied.push("suspended");
+            }
+            return ActionResultRecord {
                 package_name: entry.package_name.clone(),
                 label,
-                action: DebloatAction::UninstallUser0,
-                success: false,
-                raw_output: format!("{original_err} | fallback disable-user error: {dis_err}"),
+                action: DebloatAction::Disable,
+                success: true,
+                raw_output: format!(
+                    "Dikunci OEM ({original_err}) -> otomatis Soft-Freeze berhasil ({})",
+                    applied.join(" + ")
+                ),
                 is_system: entry.is_system,
                 restored: false,
                 backup_apk_dir,
                 size_bytes: entry.apk_size_bytes,
-            },
+            };
+        }
+
+        let tail = if disable_err_detail.is_empty() {
+            "fallback Soft-Freeze juga ditolak ROM".to_string()
+        } else {
+            format!("fallback disable-user gagal: {disable_err_detail}")
+        };
+        ActionResultRecord {
+            package_name: entry.package_name.clone(),
+            label,
+            action: original_action,
+            success: false,
+            raw_output: format!("{original_err} | {tail}"),
+            is_system: entry.is_system,
+            restored: false,
+            backup_apk_dir,
+            size_bytes: entry.apk_size_bytes,
         }
     }
 
@@ -1074,6 +1259,42 @@ impl AdbClient {
         rec: &ActionResultRecord,
         dry_run: bool,
     ) -> ActionResultRecord {
+        // Soft-Freeze restore: lift appops/standby/suspend without forcing `pm enable`
+        // (OEM-protected `non-disable` packages were never disabled by ColkeApp and may
+        // be factory-disabled by carrier/region policy such as Motorola EnableDisableApps).
+        if rec.raw_output.contains("Soft-Freeze") {
+            if dry_run {
+                return ActionResultRecord {
+                    package_name: rec.package_name.clone(),
+                    label: rec.label.clone(),
+                    action: DebloatAction::Enable,
+                    success: true,
+                    raw_output: "[DRY RUN] Lift Soft-Freeze (pm unsuspend + appops default + standby active)"
+                        .to_string(),
+                    is_system: rec.is_system,
+                    restored: true,
+                    backup_apk_dir: rec.backup_apk_dir.clone(),
+                    size_bytes: rec.size_bytes,
+                };
+            }
+            let lifted = self.lift_soft_freeze(serial, &rec.package_name);
+            return ActionResultRecord {
+                package_name: rec.package_name.clone(),
+                label: rec.label.clone(),
+                action: DebloatAction::Enable,
+                success: lifted,
+                raw_output: if lifted {
+                    "Soft-Freeze dicabut (unsuspend + appops default + standby active)".to_string()
+                } else {
+                    "Gagal mencabut Soft-Freeze pada perangkat".to_string()
+                },
+                is_system: rec.is_system,
+                restored: lifted,
+                backup_apk_dir: rec.backup_apk_dir.clone(),
+                size_bytes: rec.size_bytes,
+            };
+        }
+
         // 3rd-party restore from backed-up APK directory
         if !rec.is_system
             && rec.action == DebloatAction::UninstallUser0
@@ -1809,7 +2030,16 @@ fn detect_os_flavor(
         return (OsFlavor::FuntouchOs, disp);
     }
     if brand_l.contains("motorola") || brand_l.contains("moto") {
-        return (OsFlavor::Motorola, format!("Motorola ({incremental})"));
+        let sdk: u32 = props
+            .get("ro.build.version.sdk")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let ui_name = if sdk >= 34 {
+            "Motorola Hello UI"
+        } else {
+            "Motorola MyUX"
+        };
+        return (OsFlavor::Motorola, format!("{ui_name} ({incremental})"));
     }
     if brand_l.contains("nothing") {
         return (OsFlavor::Nothing, format!("Nothing OS ({incremental})"));
@@ -2382,15 +2612,50 @@ pub fn pm_output_has_shell_exception(output: &str) -> bool {
         || lower.contains("permission denial")
 }
 
-/// Reports whether a `pm uninstall -k --user 0` failure on a system package
-/// indicates an OEM-protected system stub where `pm disable-user --user 0`
-/// should be attempted automatically.
+/// Verifies that an `adb shell` command (`am force-stop`, `cmd appops set`,
+/// `am set-standby-bucket`) truly succeeded and did not exit 0 with an Android
+/// exception or error printed to stdout.
+fn shell_cmd_succeeded(res: &Result<String, String>) -> bool {
+    match res {
+        Ok(out) => {
+            let low = out.trim().to_lowercase();
+            !pm_output_has_shell_exception(&low)
+                && !low.starts_with("error")
+                && !low.contains("error:")
+                && !low.contains("unknown operation")
+                && !low.contains("failure")
+                && !low.contains("no package")
+                && !low.contains("not found")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Reports whether `pm suspend --user 0 <pkg>` actually transitioned the package
+/// into suspended state (`new suspended state: true`), avoiding false positives on
+/// OEM-protected packages where Android exits 0 with `new suspended state: false`.
+fn pm_suspend_succeeded(output: &str) -> bool {
+    let low = output.trim().to_lowercase();
+    !pm_output_has_shell_exception(&low)
+        && !low.contains("failure")
+        && !low.contains("error")
+        && !low.contains("state: false")
+        && (low.contains("state: true") || low.contains("success"))
+}
+
+/// Reports whether a `pm uninstall --user 0` or `pm disable-user --user 0` failure
+/// indicates an OEM-protected / non-disableable package where ColkeApp should
+/// automatically attempt its 3-tier fallback (`uninstall -k` -> `disable-user` -> Soft-Freeze).
 pub fn should_fallback_to_disable(output: &str) -> bool {
     let lower = output.to_lowercase();
     lower.contains("failure [-1000]")
         || lower.contains("delete_failed_internal_error")
         || lower.contains("uninstall_failed_internal_error")
         || lower.contains("delete_failed_user_restricted")
+        || lower.contains("package is non-disable")
+        || lower.contains("package is protected")
+        || lower.contains("non-disableable")
+        || lower.contains("cannot disable")
 }
 
 #[cfg(test)]
@@ -2565,7 +2830,111 @@ Current Device Policy Manager state:
         assert!(should_fallback_to_disable(
             "Failure [DELETE_FAILED_INTERNAL_ERROR]"
         ));
+        assert!(should_fallback_to_disable(
+            "Failure: package is non-disable"
+        ));
+        assert!(should_fallback_to_disable("Failure: package is protected"));
         assert!(!should_fallback_to_disable("Success"));
         assert!(!should_fallback_to_disable("Failure [not installed for 0]"));
+        assert!(shell_cmd_succeeded(&Ok(String::new())));
+        assert!(!shell_cmd_succeeded(&Ok(
+            "Error: Unknown operation RUN_ANY_IN_BACKGROUND".into()
+        )));
+        assert!(!shell_cmd_succeeded(&Ok(
+            "java.lang.SecurityException: Permission Denial".into()
+        )));
+        assert!(!shell_cmd_succeeded(&Err("adb exit 1".into())));
+        assert!(pm_suspend_succeeded(
+            "Package com.example.app new suspended state: true"
+        ));
+        assert!(!pm_suspend_succeeded(
+            "Package com.amazon.appmanager new suspended state: false"
+        ));
+        assert!(!pm_suspend_succeeded(
+            "java.lang.SecurityException: Permission Denial"
+        ));
+    }
+
+    /// Manual live-device smoke test (ignored during normal `cargo test`).
+    /// Run with: `COLKEAPP_LIVE_PKG=com.amazon.appmanager cargo test live_device_non_disable_roundtrip -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_device_non_disable_roundtrip() {
+        let pkg = std::env::var("COLKEAPP_LIVE_PKG")
+            .unwrap_or_else(|_| "com.amazon.appmanager".to_string());
+        let adb = AdbClient::detect_default(None);
+        let devices = adb.list_devices().expect("list_devices failed");
+        let summary = devices
+            .into_iter()
+            .find(|d| d.state == AdbConnectionState::Device)
+            .expect("no authorized ADB device connected");
+
+        let info = adb.inspect_device(&summary);
+        println!(
+            "Device: {} {} ({}) | OS: {} | Android {} (SDK {})",
+            info.manufacturer,
+            info.model,
+            info.device_codename,
+            info.os_display,
+            info.android_version,
+            info.sdk_int
+        );
+
+        let entry = PackageEntry {
+            package_name: pkg.clone(),
+            apk_path: String::new(),
+            apk_size_bytes: 0,
+            is_system: true,
+            is_installed_u0: true,
+            is_disabled: false,
+            installer: None,
+            first_install_time: None,
+            last_used: None,
+            launch_count: 0,
+            is_game_flag: false,
+            known_meta: lookup_package_meta(&pkg),
+            auto_flag_reason: None,
+        };
+
+        let uninstall_res = adb.execute_package_action(
+            &summary.serial,
+            &entry,
+            DebloatAction::UninstallUser0,
+            false,
+            false,
+        );
+        println!(
+            "UninstallUser0 -> success={} action={:?} raw={}",
+            uninstall_res.success, uninstall_res.action, uninstall_res.raw_output
+        );
+        assert!(
+            uninstall_res.success,
+            "expected Soft-Freeze fallback success"
+        );
+        assert!(uninstall_res.raw_output.contains("Soft-Freeze"));
+        assert!(
+            !uninstall_res.raw_output.contains("suspended"),
+            "must not false-positive suspended when ROM returned state: false"
+        );
+
+        let disable_res = adb.execute_package_action(
+            &summary.serial,
+            &entry,
+            DebloatAction::Disable,
+            false,
+            false,
+        );
+        println!(
+            "Disable -> success={} action={:?} raw={}",
+            disable_res.success, disable_res.action, disable_res.raw_output
+        );
+        assert!(disable_res.success, "expected Disable Soft-Freeze success");
+
+        let restore_res = adb.restore_record(&summary.serial, &uninstall_res, false);
+        println!(
+            "Restore -> success={} restored={} raw={}",
+            restore_res.success, restore_res.restored, restore_res.raw_output
+        );
+        assert!(restore_res.success && restore_res.restored);
     }
 }

@@ -143,6 +143,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.5.1",
+        date: "2026-12-29",
+        headline_id: "Fix Paket Terkunci OEM `non-disable` / `non-forcestop` (Soft-Freeze Otomatis + 1-Click Restore)",
+        headline_en: "Fix OEM-Locked `non-disable` / `non-forcestop` Packages (Auto Soft-Freeze + 1-Click Restore)",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Upgrade fallback OEM menjadi 3 tahap (`uninstall -k` -> `disable-user` -> **Soft-Freeze** otomatis): saat ROM mengunci keras paket seperti `com.amazon.appmanager` di Motorola Android 15 (`Failure: package is non-disable` & `non-forcestop`), ColkeApp otomatis menetralkannya lewat `am kill`, `appops` background/wakelock `ignore`, `pm clear`, dan standby `restricted` dengan validasi stdout ketat (`pm suspend` hanya dianggap aktif jika `state: true`).",
+                text_en: "Upgraded OEM protection fallback to a 3-tier ladder (`uninstall -k` -> `disable-user` -> automatic **Soft-Freeze**): when firmware hard-locks packages such as `com.amazon.appmanager` on Motorola Android 15 (`Failure: package is non-disable` & `non-forcestop`), ColkeApp automatically neutralizes them via `am kill`, `appops` background/wakelock `ignore`, `pm clear`, and `restricted` standby bucket with strict stdout validation.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "1-Click Restore di tab History kini mengenali riwayat **Soft-Freeze** dan mencabutnya dengan aman (`pm unsuspend` + `appops default` + standby `active`) tanpa memaksa `pm enable` pada paket yang memang dinonaktifkan bawaan OEM.",
+                text_en: "1-Click Restore in History now recognizes **Soft-Freeze** records and cleanly lifts them (`pm unsuspend` + `appops default` + `active` standby bucket) without forcing `pm enable` on OEM-disabled packages.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Deteksi label OS Motorola kini menampilkan `Motorola Hello UI` (Android 14+/SDK 34+) atau `Motorola MyUX`, plus klasifikasi telemetri khusus `PM_PACKAGE_NON_DISABLE`.",
+                text_en: "Motorola OS detection now displays `Motorola Hello UI` (Android 14+/SDK 34+) or `Motorola MyUX`, plus dedicated `PM_PACKAGE_NON_DISABLE` telemetry classification.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.5.0",
         date: "2026-12-29",
         headline_id: "Redesign Studio UI/UX, Live Screen Remote (Tap/Swipe & scrcpy) + 5 Tool Performa Baru",

@@ -668,6 +668,15 @@ pub fn classify_action_failure(
             "pm uninstall --user 0 failed with Failure [-1000]",
         );
     }
+    if lower.contains("package is non-disable")
+        || lower.contains("package is protected")
+        || lower.contains("non-disableable")
+    {
+        return (
+            "PM_PACKAGE_NON_DISABLE",
+            "Package is marked non-disable / OEM-protected by ROM",
+        );
+    }
     if lower.contains("delete_failed_device_policy_manager") || lower.contains("device owner") {
         return (
             "PM_BLOCKED_BY_MDM",
@@ -1007,6 +1016,14 @@ mod tests {
             )
             .0,
             "PM_INSTALL_USER_RESTRICTED"
+        );
+        assert_eq!(
+            classify_action_failure(
+                DebloatAction::UninstallUser0,
+                "Failure: package is non-disable"
+            )
+            .0,
+            "PM_PACKAGE_NON_DISABLE"
         );
         assert_eq!(
             classify_action_failure(DebloatAction::Disable, "device unauthorized").0,

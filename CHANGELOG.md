@@ -2,6 +2,21 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.5.1] - 2026-12-29
+
+### Fixed
+- **3-Tier OEM Protection Fallback & Reversible Soft-Freeze for `non-disable` / `non-forcestop` Packages (`src/adb.rs`)**:
+  - Expanded protected OEM detection (`should_fallback_to_disable`) to cover `package is non-disable`, `package is protected`, `non-disableable`, and `cannot disable` on both `Uninstall` and `Disable` actions (fixing Metri Issue `#3` on Motorola `moto g45 5G` / Android 15 `com.amazon.appmanager`).
+  - When a ROM hard-locks both `pm uninstall --user 0` and `pm disable-user --user 0` (and even rejects `am force-stop` with `Failure: package is non-forcestop`), ColkeApp now automatically applies a reversible **Soft-Freeze**: `am force-stop` (falling back to `am kill`) + `cmd appops set --user 0` (`RUN_ANY_IN_BACKGROUND`, `RUN_IN_BACKGROUND`, `WAKE_LOCK` → `ignore`) + `pm clear --user 0` + `am set-standby-bucket restricted` + strict `pm suspend` verification (`new suspended state: true` only, avoiding false positives on `state: false`).
+  - Added stdout exception/error validation (`shell_cmd_succeeded`) so Android shell commands that exit `0` with stdout errors never produce false positives.
+- **Safe 1-Click Restore for Soft-Frozen Packages (`src/adb.rs`)**:
+  - `restore_record()` and `DebloatAction::Enable` now call `lift_soft_freeze()` (`pm unsuspend --user 0`, `appops` restored to `default`, `standby-bucket active`). Soft-Freeze history records restore cleanly without forcing `pm enable` on packages already disabled by OEM/carrier provisioning (`EnableDisableApps`).
+
+### Improved
+- **Motorola ROM Detection & Telemetry Classification (`src/adb.rs`, `src/telemetry.rs`)**:
+  - Displays **`Motorola Hello UI`** on Android 14+ (SDK ≥ 34) and **`Motorola MyUX`** on earlier versions.
+  - Added dedicated `PM_PACKAGE_NON_DISABLE` telemetry error classifier and an opt-in live-device roundtrip smoke test (`live_device_non_disable_roundtrip`, `#[ignore]`).
+
 ## [1.5.0] - 2026-12-29
 
 ### Added
