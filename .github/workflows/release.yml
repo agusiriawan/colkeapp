@@ -28,6 +28,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          COLKEAPP_METRI_URL: https://metri.reatoz.com
+          COLKEAPP_METRI_KEY: ${{ secrets.METRI_INGEST_KEY }}
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package ColkeApp.app & DMG
@@ -56,6 +59,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          COLKEAPP_METRI_URL: https://metri.reatoz.com
+          COLKEAPP_METRI_KEY: ${{ secrets.METRI_INGEST_KEY }}
         run: cargo build --release
 
       - name: Zip Windows release
@@ -86,6 +92,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          COLKEAPP_METRI_URL: https://metri.reatoz.com
+          COLKEAPP_METRI_KEY: ${{ secrets.METRI_INGEST_KEY }}
         run: cargo build --release
 
       - name: Archive Linux release

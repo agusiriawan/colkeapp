@@ -2,6 +2,7 @@ use crate::app::{AboutSubTab, ColkeApp};
 use crate::i18n::{Language, tr};
 use crate::models::format_epoch_date;
 use crate::network::APP_VERSION;
+use crate::telemetry;
 use crate::ui::{
     ThemeColors, badge, brand_emblem, card_frame, kpi_card, primary_button, status_dot,
     subtle_card_frame,
@@ -141,6 +142,32 @@ struct ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
+    ChangelogRelease {
+        version: "v1.4.0",
+        date: "2026-12-29",
+        headline_id: "Bug Tracker & Telemetri Anonim Metri + Modal Lapor Bug In-App",
+        headline_en: "Metri Bug Tracker & Anonymous Telemetry + In-App Bug Report Modal",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Integrasi Bug Tracker & Telemetri anonim ke Metri (metri.reatoz.com): tangkap crash/panic Rust otomatis, kegagalan ADB/debloat/restore terkelompok, diagnostik kompatibilitas HP/ROM, serta antrean offline batch otomatis.",
+                text_en: "Anonymous Bug Tracker & Telemetry via Metri (metri.reatoz.com): automatic Rust panic/crash hook, grouped ADB/debloat/restore error tracking, ROM compatibility diagnostics, and offline batch retry queue.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Tombol 'Lapor Bug' di Top Bar & tab About untuk mengirim laporan bug atau saran fitur langsung ke Metri dengan opsi lampirkan info model HP & log terakhir.",
+                text_en: "New 'Report Bug' button in the Top Bar & About tab to submit bug reports or feature feedback straight to Metri with optional device info & scrubbed logs.",
+            },
+            ChangelogItem {
+                tag: "SECURITY",
+                kind: ChangeKind::Security,
+                text_id: "Zero-PII Scrubber otomatis (sensor nomor serial ADB, username komputer, IP LAN, & email) lengkap dengan toggle opt-out 1-klik dan Uji Koneksi di About & Info.",
+                text_en: "Automatic Zero-PII Scrubber (redacts ADB serials, local usernames, LAN IPs & emails) plus 1-click Opt-Out toggle and live Metri connection test in About & Info.",
+            },
+        ],
+    },
     ChangelogRelease {
         version: "v1.3.1",
         date: "2026-12-28",
@@ -611,23 +638,39 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                     ui.add_space(10.0);
 
                     card_frame(c).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(tr(
-                                lang,
-                                "Komitmen Privasi & Keamanan",
-                                "Privacy & Safety Commitment",
-                            ))
-                            .size(14.5)
-                            .strong(),
-                        );
+                        let configured = telemetry::is_configured();
+                        let active = configured && app.settings.telemetry_enabled;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Privasi, Keamanan & Bug Tracker (Metri)",
+                                    "Privacy, Safety & Bug Tracker (Metri)",
+                                ))
+                                .size(14.5)
+                                .strong(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if active {
+                                        badge(ui, "METRI AKTIF", c.green, c.green_bg);
+                                    } else if !configured {
+                                        badge(ui, "DEV BUILD (NO KEY)", c.muted, c.bg_card_alt);
+                                    } else {
+                                        badge(ui, "OPT-OUT", c.amber, c.amber_bg);
+                                    }
+                                },
+                            );
+                        });
                         ui.add_space(8.0);
                         privacy_bullet(
                             ui,
                             c,
                             tr(
                                 lang,
-                                "100% Lokal & Transparan — Tidak ada analytics, iklan, atau pengiriman data HP ke server mana pun.",
-                                "100% Local & Open-Source — Zero telemetry, ads, or phone data uploaded anywhere.",
+                                "Telemetri Error & Crash Anonim (Opt-Out) — Membantu melacak bug ADB/debloat & kompatibilitas ROM via Metri (metri.reatoz.com). Tidak pernah mengirim nomor serial HP, IMEI, email, file pribadi, atau username komputer.",
+                                "Anonymous Crash & Error Telemetry (Opt-Out) — Helps track ADB/debloat bugs & ROM compatibility via self-hosted Metri (metri.reatoz.com). Never uploads device serials, IMEI, emails, personal files, or local usernames.",
                             ),
                         );
                         privacy_bullet(
@@ -648,6 +691,85 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                 "Multi-Layer Bootloop Guard — Critical OEM packages are hard-locked, plus .apk backups & 1-Click Restore.",
                             ),
                         );
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        if ui
+                            .checkbox(
+                                &mut app.settings.telemetry_enabled,
+                                tr(
+                                    lang,
+                                    "Aktifkan Bug Tracker & Telemetri Anonim ke metri.reatoz.com",
+                                    "Enable Anonymous Bug Tracker & Diagnostics (metri.reatoz.com)",
+                                ),
+                            )
+                            .changed()
+                        {
+                            app.persist_settings();
+                        }
+
+                        let queued = telemetry::pending_queue_len();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Install ID: {}",
+                                    app.settings.telemetry_install_id
+                                ))
+                                .monospace()
+                                .size(10.5)
+                                .color(c.muted),
+                            );
+                            if queued > 0 {
+                                badge(
+                                    ui,
+                                    &format!("{queued} antrean offline"),
+                                    c.amber,
+                                    c.amber_bg,
+                                );
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if primary_button(
+                                ui,
+                                c,
+                                tr(lang, "Laporkan Bug / Feedback", "Report Bug / Feedback"),
+                                true,
+                                c.accent_btn,
+                            )
+                            .clicked()
+                            {
+                                app.show_bug_report_modal = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    configured && !busy,
+                                    egui::Button::new(tr(
+                                        lang,
+                                        "Uji Koneksi Metri",
+                                        "Test Metri Ping",
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                app.trigger_test_telemetry_connection();
+                            }
+                        });
+
+                        if let Some(status) = &app.telemetry_test_status {
+                            ui.add_space(6.0);
+                            match status {
+                                Ok(msg) => {
+                                    ui.label(RichText::new(msg).size(11.5).color(c.green));
+                                }
+                                Err(err) => {
+                                    ui.label(RichText::new(err).size(11.5).color(c.amber));
+                                }
+                            }
+                        }
                     });
                 });
 
@@ -685,6 +807,11 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                 "Google Android Platform-Tools (ADB)",
                                 "Apache-2.0",
                                 "Binary resmi Android Debug Bridge untuk komunikasi USB & Wi-Fi Debugging.",
+                            ),
+                            (
+                                "Metri Telemetry Hub (metri.reatoz.com)",
+                                "Self-Hosted Go + SQLite",
+                                "Pelacakan bug, crash panic, diagnostik kompatibilitas ROM, dan deteksi regresi rilis secara anonim.",
                             ),
                             (
                                 "ureq, rustls (ring), zip, serde, chrono, dirs",

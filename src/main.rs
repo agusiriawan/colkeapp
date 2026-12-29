@@ -5,6 +5,7 @@ mod i18n;
 mod models;
 mod network;
 mod presets;
+mod telemetry;
 mod ui;
 
 use adb::AdbClient;
@@ -15,6 +16,7 @@ use presets::{builtin_presets, resolve_preset_matches};
 
 fn main() -> eframe::Result {
     init_tls();
+    telemetry::install_panic_hook();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--check") {

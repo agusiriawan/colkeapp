@@ -2,6 +2,18 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.4.0] - 2026-12-29
+
+### Added
+- **Metri Bug Tracker & Anonymous Telemetry Integration (`src/telemetry.rs`, `https://metri.reatoz.com`):**
+  - **Automatic Crash & Panic Hook (`src/main.rs`)**: Captures unhandled Rust panics with PII-scrubbed backtraces, queues locally, and attempts instant delivery (`crash` / `RUST_PANIC`).
+  - **Automatic Diagnostics & Error Grouping (`src/app.rs`)**: Non-blocking background reporting (5s timeout, idempotent `event_uid`) for daily startup `heartbeat`, deduplicated per-device ROM compatibility diagnostics (`Supported` / `Partial` / `Unsupported` / `ADB_UNAUTHORIZED`), deterministic Android PM error classification (`PM_DELETE_FAILED_INTERNAL`, `PM_BLOCKED_BY_MDM`, `PM_INSTALL_USER_RESTRICTED`, etc.) for accurate regression tracking, ADB/Wi-Fi/Tools errors, and non-issue feature usage summaries.
+  - **Offline Batch Queue (`telemetry_queue.json`)**: Buffers up to 50 events on network failure/`429`/`5xx` and automatically flushes via `POST /api/v1/ingest/batch` on reconnect.
+  - **In-App Bug Report & Feedback Modal (`Lapor Bug` / `Report Bug`)**: Accessible directly from the Top Bar and **About & Info**, letting users submit bug reports or feature requests with optional phone model & last 25 scrubbed log lines straight to Metri.
+  - **Strict Zero-PII Scrubber & Opt-Out Privacy Controls (`src/ui/about_view.rs`)**: Automatically redacts ADB device serials (`-s <serial>`), OS user home paths (`/Users/<user>`, `/home/<user>`, `C:\Users\<user>`), LAN IPs, and email addresses; uses an opaque anonymous `install_id`, includes a 1-click Opt-Out toggle, and provides a live **Test Metri Ping** button.
+- **Automated Telemetry Wiring for Every Future Release (`.github/workflows/release.yml`, `scripts/bundle_macos.sh`)**:
+  - Injects `COLKEAPP_METRI_URL=https://metri.reatoz.com` and `COLKEAPP_METRI_KEY` (via GitHub Actions Secret `METRI_INGEST_KEY`) into all cross-platform release builds (`macOS arm64/x64`, `Windows x64`, `Linux x64`), plus gitignored local `env.telemetry` / `.env.telemetry` support for local builds.
+
 ## [1.3.1] - 2026-12-28
 
 ### Fixed

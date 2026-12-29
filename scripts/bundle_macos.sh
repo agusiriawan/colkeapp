@@ -7,6 +7,24 @@ BUNDLE_DIR="$ROOT_DIR/dist/$APP_NAME.app"
 BIN_PATH="$ROOT_DIR/target/release/$APP_NAME"
 CARGO_BIN="${CARGO:-$HOME/.cargo/bin/cargo}"
 
+# Optional local telemetry config (gitignored .env.telemetry or env.telemetry) so local
+# release bundles automatically connect to https://metri.reatoz.com as well.
+for env_file in "$ROOT_DIR/.env.telemetry" "$ROOT_DIR/env.telemetry"; do
+    if [ -f "$env_file" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "$env_file"
+        set +a
+        break
+    fi
+done
+
+if [ -n "${COLKEAPP_METRI_KEY:-}" ]; then
+    echo "==> Metri telemetry enabled (${COLKEAPP_METRI_URL:-https://metri.reatoz.com})"
+else
+    echo "==> Building without COLKEAPP_METRI_KEY (set env or .env.telemetry to enable Metri)"
+fi
+
 echo "==> Building release binary ($APP_NAME)..."
 "$CARGO_BIN" build --release --offline --manifest-path "$ROOT_DIR/Cargo.toml"
 

@@ -119,7 +119,8 @@ open dist/ColkeApp.app
 ---
 
 ## Safety, Privacy & Emergency Recovery
-- **100% Local & Private:** ColkeApp never tracks you or sends device data to any server. Optional automatic update checks query only GitHub's public Releases API (and can be toggled off anytime in Settings / About); other network calls happen *only* when you explicitly click **Download ADB** or **Sync UAD-ng**.
+- **Transparent Anonymous Bug Tracker (Opt-Out):** Official release builds include anonymous crash, ADB/debloat error, and ROM compatibility diagnostics powered by self-hosted **[Metri](https://metri.reatoz.com)**, plus an in-app **Report Bug / Feedback** dialog. ColkeApp **never** transmits ADB device serial numbers, IMEI, emails, phone files, LAN IPs, or local computer usernames (all scrubbed automatically with an opaque anonymous `install_id`), and you can disable telemetry anytime with 1 click in **About & Info → Privacy & Bug Tracker**. Self-compiled source builds have telemetry disabled unless `COLKEAPP_METRI_KEY` is provided at compile time (GitHub Releases inject `secrets.METRI_INGEST_KEY` automatically on every `v*` tag).
+- **Optional Network Calls:** Automatic update checks query only GitHub's public Releases API (toggleable in About); other network calls happen *only* when you explicitly click **Download ADB**, **Sync UAD-ng**, or **Report Bug**.
 - **Non-Root & Reversible:** Uses standard ADB `--user 0` commands without modifying read-only system partitions.
 - **Manual Restore Command (if ever needed):**
   ```bash

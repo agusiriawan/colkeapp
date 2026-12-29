@@ -15,6 +15,9 @@ pub struct AppSettings {
     pub dismissed_update_tag: Option<String>,
     pub last_update_check_epoch: i64,
     pub custom_adb_path: Option<String>,
+    pub telemetry_enabled: bool,
+    pub telemetry_install_id: String,
+    pub last_heartbeat_epoch: i64,
 }
 
 impl Default for AppSettings {
@@ -30,6 +33,9 @@ impl Default for AppSettings {
             dismissed_update_tag: None,
             last_update_check_epoch: 0,
             custom_adb_path: None,
+            telemetry_enabled: true,
+            telemetry_install_id: String::new(),
+            last_heartbeat_epoch: 0,
         }
     }
 }

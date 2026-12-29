@@ -14,6 +14,10 @@ use crate::network::{
     download_release_asset, load_cached_uad_database, sync_uad_database,
 };
 use crate::presets::{builtin_presets, import_preset_from_file, resolve_preset_matches};
+use crate::telemetry::{
+    self, DeviceTelemetrySnapshot, TelemetryIngestReceipt, TelemetryReportBuilder,
+    classify_action_failure, ensure_install_id,
+};
 use crate::ui::{
     ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, compat_colors,
     device_view, history_view, kpi_card, packages_view, paint_mini_icon, presets_view,
@@ -21,7 +25,8 @@ use crate::ui::{
 };
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, ProgressBar, RichText, ScrollArea, Stroke};
-use std::collections::{BTreeSet, HashMap};
+use serde_json::json;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -146,6 +151,50 @@ impl PackageSort {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BugReportCategory {
+    Debloat,
+    Adb,
+    WirelessAdb,
+    Restore,
+    Tools,
+    DeviceCheck,
+    Ui,
+    Other,
+}
+
+impl BugReportCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debloat => "debloat",
+            Self::Adb => "adb",
+            Self::WirelessAdb => "wireless_adb",
+            Self::Restore => "restore",
+            Self::Tools => "tools",
+            Self::DeviceCheck => "device_check",
+            Self::Ui => "ui",
+            Self::Other => "general",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Debloat => tr(lang, "Debloat / Paket", "Debloat / Packages"),
+            Self::Adb => tr(lang, "ADB / Koneksi USB", "ADB / USB Connection"),
+            Self::WirelessAdb => "Wi-Fi ADB",
+            Self::Restore => tr(lang, "Restore / Backup APK", "Restore / APK Backup"),
+            Self::Tools => tr(
+                lang,
+                "Tools (Cache / RAM / Media)",
+                "Tools (Cache / RAM / Media)",
+            ),
+            Self::DeviceCheck => tr(lang, "Deteksi & Support HP", "Device Check / Support"),
+            Self::Ui => tr(lang, "Tampilan / UI", "UI / Layout"),
+            Self::Other => tr(lang, "Lainnya / Saran Fitur", "Other / Feature Request"),
+        }
+    }
+}
+
 pub struct PendingActionModal {
     pub title: String,
     pub preset_name: Option<String>,
@@ -193,6 +242,8 @@ enum WorkerEvent {
     MediaScanDone(Result<Vec<MediaFileEntry>, String>),
     MediaPreviewReady(Result<PathBuf, String>),
     MediaProcessDone(Result<MediaCleanResult, String>),
+    BugReportSent(Result<TelemetryIngestReceipt, String>),
+    TelemetryTestDone(Result<TelemetryIngestReceipt, String>),
     LogLine(String),
 }
 
@@ -270,6 +321,18 @@ pub struct ColkeApp {
     pub show_update_modal: bool,
     pub hide_update_banner_session: bool,
 
+    // Metri Bug Tracker & Telemetry UI state
+    pub show_bug_report_modal: bool,
+    pub bug_report_is_feedback: bool,
+    pub bug_report_category: BugReportCategory,
+    pub bug_report_title: String,
+    pub bug_report_message: String,
+    pub bug_report_include_device: bool,
+    pub bug_report_include_logs: bool,
+    pub bug_report_sending: bool,
+    pub telemetry_test_status: Option<Result<String, String>>,
+    reported_telemetry_keys: HashSet<String>,
+
     pub pending_modal: Option<PendingActionModal>,
     pub completion_summary: Option<CompletionSummary>,
     pub toast: Option<(String, Color32)>,
@@ -289,7 +352,12 @@ pub struct ColkeApp {
 
 impl ColkeApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let settings = load_settings();
+        let mut settings = load_settings();
+        let (install_id, generated_new_id) = ensure_install_id(&settings.telemetry_install_id);
+        settings.telemetry_install_id = install_id;
+        if generated_new_id {
+            let _ = save_settings(&settings);
+        }
         apply_pro_theme(&cc.egui_ctx, settings.dark_mode);
 
         let adb = AdbClient::detect_default(settings.custom_adb_path.as_deref());
@@ -358,6 +426,16 @@ impl ColkeApp {
             update_check_status: None,
             show_update_modal: false,
             hide_update_banner_session: false,
+            show_bug_report_modal: false,
+            bug_report_is_feedback: false,
+            bug_report_category: BugReportCategory::Debloat,
+            bug_report_title: String::new(),
+            bug_report_message: String::new(),
+            bug_report_include_device: true,
+            bug_report_include_logs: true,
+            bug_report_sending: false,
+            telemetry_test_status: None,
+            reported_telemetry_keys: HashSet::new(),
             pending_modal: None,
             completion_summary: None,
             toast: None,
@@ -383,8 +461,204 @@ impl ColkeApp {
         app.log(format!(
             "ColkeApp v{APP_VERSION} ready. Scanning connected Android devices..."
         ));
+        app.startup_telemetry_handshake();
         app.trigger_full_refresh();
         app
+    }
+
+    fn known_serials_owned(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(info) = &self.active_device_info {
+            out.push(info.serial.clone());
+        }
+        for d in &self.devices {
+            if !out.contains(&d.serial) {
+                out.push(d.serial.clone());
+            }
+        }
+        out
+    }
+
+    fn current_device_telemetry(&self) -> Option<DeviceTelemetrySnapshot> {
+        self.active_device_info
+            .as_ref()
+            .map(DeviceTelemetrySnapshot::from_device_info)
+    }
+
+    fn emit_telemetry(&self, report: TelemetryReportBuilder) {
+        if !self.settings.telemetry_enabled || !telemetry::is_configured() {
+            return;
+        }
+        let serials_owned = self.known_serials_owned();
+        let serial_refs: Vec<&str> = serials_owned.iter().map(String::as_str).collect();
+        let event = report.build(
+            &self.settings.telemetry_install_id,
+            self.settings.language.code(),
+            &serial_refs,
+        );
+        telemetry::send_async(true, event);
+    }
+
+    fn startup_telemetry_handshake(&mut self) {
+        if !self.settings.telemetry_enabled || !telemetry::is_configured() {
+            return;
+        }
+        // Drain any offline queued events (including previous crash reports)
+        telemetry::flush_queue_async(true);
+
+        // Send at most 1 lightweight daily heartbeat for active-install & version analytics
+        const HEARTBEAT_COOLDOWN_SECS: i64 = 20 * 3600;
+        let now_epoch = Local::now().timestamp();
+        if self.settings.last_heartbeat_epoch <= 0
+            || now_epoch.saturating_sub(self.settings.last_heartbeat_epoch)
+                >= HEARTBEAT_COOLDOWN_SECS
+        {
+            self.settings.last_heartbeat_epoch = now_epoch;
+            self.persist_settings();
+            self.emit_telemetry(TelemetryReportBuilder {
+                event_type: "heartbeat",
+                severity: "info",
+                category: "lifecycle",
+                error_code: String::new(),
+                title: "ColkeApp session started".into(),
+                message: String::new(),
+                stack_trace: String::new(),
+                device: None,
+                tags: vec![
+                    "heartbeat".into(),
+                    self.settings.language.code().to_lowercase(),
+                ],
+                payload: Some(json!({
+                    "dark_mode": self.settings.dark_mode,
+                    "auto_check_updates": self.settings.auto_check_updates,
+                    "auto_backup_apk": self.settings.auto_backup_apk,
+                    "uad_cached_packages": self.uad_db.len(),
+                })),
+            });
+        }
+    }
+
+    pub fn trigger_send_manual_bug_report(&mut self) {
+        if self.bug_report_sending {
+            return;
+        }
+        let title = self.bug_report_title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let message = self.bug_report_message.trim().to_string();
+        let event_type = if self.bug_report_is_feedback {
+            "feedback"
+        } else {
+            "error"
+        };
+        let severity = if self.bug_report_is_feedback {
+            "info"
+        } else {
+            "error"
+        };
+        let error_code = if self.bug_report_is_feedback {
+            "USER_FEEDBACK".to_string()
+        } else {
+            "USER_BUG_REPORT".to_string()
+        };
+        let device = if self.bug_report_include_device {
+            self.current_device_telemetry()
+        } else {
+            None
+        };
+        let stack_trace = if self.bug_report_include_logs && !self.logs.is_empty() {
+            let start = self.logs.len().saturating_sub(25);
+            self.logs[start..].join("\n")
+        } else {
+            String::new()
+        };
+
+        let mut tags = vec![
+            if self.bug_report_is_feedback {
+                "feedback".into()
+            } else {
+                "bug-report".into()
+            },
+            self.bug_report_category.as_str().into(),
+        ];
+        if let Some(d) = &device
+            && !d.brand.is_empty()
+        {
+            tags.push(d.brand.to_lowercase());
+        }
+
+        let serials_owned = self.known_serials_owned();
+        let serial_refs: Vec<&str> = serials_owned.iter().map(String::as_str).collect();
+        let event = TelemetryReportBuilder {
+            event_type,
+            severity,
+            category: self.bug_report_category.as_str(),
+            error_code,
+            title,
+            message,
+            stack_trace,
+            device,
+            tags,
+            payload: Some(json!({
+                "source": "manual_report_modal",
+                "active_tab": format!("{:?}", self.active_tab),
+                "included_logs": self.bug_report_include_logs,
+                "included_device": self.bug_report_include_device,
+            })),
+        }
+        .build(
+            &self.settings.telemetry_install_id,
+            self.settings.language.code(),
+            &serial_refs,
+        );
+
+        self.bug_report_sending = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = telemetry::send_event_sync(&event, 8).map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::BugReportSent(res));
+        });
+    }
+
+    pub fn trigger_test_telemetry_connection(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let lang = self.settings.language;
+        self.busy_message = Some(
+            tr(
+                lang,
+                "Menguji koneksi ke Metri Bug Tracker...",
+                "Testing connection to Metri Bug Tracker...",
+            )
+            .into(),
+        );
+        let serials_owned = self.known_serials_owned();
+        let serial_refs: Vec<&str> = serials_owned.iter().map(String::as_str).collect();
+        let event = TelemetryReportBuilder {
+            event_type: "diagnostic",
+            severity: "info",
+            category: "lifecycle",
+            error_code: "TELEMETRY_PING".into(),
+            title: "Manual Metri telemetry connectivity check".into(),
+            message: "User triggered connectivity test from About & Info.".into(),
+            stack_trace: String::new(),
+            device: self.current_device_telemetry(),
+            tags: vec!["diagnostic".into(), "ping".into()],
+            payload: Some(json!({ "source": "about_test_button" })),
+        }
+        .build(
+            &self.settings.telemetry_install_id,
+            self.settings.language.code(),
+            &serial_refs,
+        );
+
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = telemetry::send_event_sync(&event, 6).map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::TelemetryTestDone(res));
+        });
     }
 
     pub fn colors(&self) -> ThemeColors {
@@ -1276,6 +1550,18 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Download ADB failed: {e}"));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "error",
+                                category: "adb",
+                                error_code: "ADB_DOWNLOAD_FAILED".into(),
+                                title: "Official Google Platform-Tools download failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: None,
+                                tags: vec!["adb".into(), "download".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1296,6 +1582,18 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("UAD-ng sync failed: {e}"));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "uad_sync",
+                                error_code: "UAD_SYNC_FAILED".into(),
+                                title: "UAD-ng community database sync failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["uad".into(), "network".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1372,6 +1670,18 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Update download failed: {e}"));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "update",
+                                error_code: "UPDATE_DOWNLOAD_FAILED".into(),
+                                title: "Release installer download failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: None,
+                                tags: vec!["update".into(), "download".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1386,6 +1696,18 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Wireless ADB error: {e}"));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "fail",
+                                severity: "warning",
+                                category: "wireless_adb",
+                                error_code: "WIRELESS_ADB_FAILED".into(),
+                                title: "Wireless ADB pair/connect failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["wireless-adb".into(), "adb".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1402,6 +1724,23 @@ impl ColkeApp {
                         Ok(v) => self.adb_version_text = v,
                         Err(e) => {
                             self.adb_version_text = format!("Error: {e}");
+                            if self
+                                .reported_telemetry_keys
+                                .insert("adb_binary_error".to_string())
+                            {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "fail",
+                                    severity: "warning",
+                                    category: "adb",
+                                    error_code: "ADB_BINARY_ERROR".into(),
+                                    title: "ADB binary check failed".into(),
+                                    message: e,
+                                    stack_trace: String::new(),
+                                    device: None,
+                                    tags: vec!["adb".into()],
+                                    payload: None,
+                                });
+                            }
                         }
                     }
 
@@ -1445,7 +1784,115 @@ impl ColkeApp {
                         Err(e) => {
                             self.packages.clear();
                             self.log(format!("Package scan error: {e}"));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "error",
+                                category: "adb",
+                                error_code: "PACKAGE_SCAN_FAILED".into(),
+                                title: "Android package scan failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["adb".into(), "scan".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
+                        }
+                    }
+
+                    // Report one deduplicated device compatibility diagnostic per device/status per session
+                    if let Some(info) = self.active_device_info.clone() {
+                        let dedup_key = format!(
+                            "dev:{}:{}:{:?}:{:?}",
+                            info.brand, info.model, info.connection_state, info.compatibility
+                        );
+                        if self.reported_telemetry_keys.insert(dedup_key) {
+                            let dev_snap = DeviceTelemetrySnapshot::from_device_info(&info);
+                            let brand_tag = info.os_flavor.brand_key().to_string();
+                            if matches!(
+                                info.connection_state,
+                                crate::models::AdbConnectionState::Unauthorized
+                            ) {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "fail",
+                                    severity: "warning",
+                                    category: "adb",
+                                    error_code: "ADB_UNAUTHORIZED".into(),
+                                    title: "Device reported ADB unauthorized after connect".into(),
+                                    message: "RSA debugging prompt not yet accepted on phone."
+                                        .into(),
+                                    stack_trace: String::new(),
+                                    device: Some(dev_snap),
+                                    tags: vec![brand_tag, "adb".into(), "unauthorized".into()],
+                                    payload: Some(json!({
+                                        "wireless": info.serial.contains(':'),
+                                        "connection_state": info.connection_state.label(),
+                                    })),
+                                });
+                            } else {
+                                let (code, sev, title) = match info.compatibility {
+                                    crate::models::CompatibilityStatus::Supported => (
+                                        "SCAN_SUPPORTED",
+                                        "info",
+                                        "Device check completed with Supported verdict",
+                                    ),
+                                    crate::models::CompatibilityStatus::Partial => {
+                                        if info.mdm_detected {
+                                            (
+                                                "SCAN_PARTIAL_MDM",
+                                                "warning",
+                                                "Device check detected MDM / Device Owner lock",
+                                            )
+                                        } else if info.users.len() > 1 {
+                                            (
+                                                "SCAN_PARTIAL_MULTIUSER",
+                                                "info",
+                                                "Dual Apps / multi-user profile detected during device scan",
+                                            )
+                                        } else {
+                                            (
+                                                "SCAN_PARTIAL",
+                                                "info",
+                                                "Device check completed with Partial support",
+                                            )
+                                        }
+                                    }
+                                    crate::models::CompatibilityStatus::Unsupported => (
+                                        "SCAN_UNSUPPORTED",
+                                        "warning",
+                                        "Device check marked device as Unsupported",
+                                    ),
+                                };
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: sev,
+                                    category: "device_check",
+                                    error_code: code.into(),
+                                    title: title.into(),
+                                    message: format!(
+                                        "{} ({}) — {} active packages indexed",
+                                        info.friendly_title(),
+                                        info.os_display,
+                                        self.packages.iter().filter(|p| p.is_installed_u0).count()
+                                    ),
+                                    stack_trace: String::new(),
+                                    device: Some(dev_snap),
+                                    tags: vec![
+                                        brand_tag,
+                                        "device-check".into(),
+                                        format!("{:?}", info.compatibility).to_lowercase(),
+                                    ],
+                                    payload: Some(json!({
+                                        "compatibility": format!("{:?}", info.compatibility),
+                                        "os_flavor": info.os_flavor.label(),
+                                        "mdm_detected": info.mdm_detected,
+                                        "can_restore_existing": info.can_restore_existing,
+                                        "users_count": info.users.len(),
+                                        "wireless": info.serial.contains(':'),
+                                        "indexed_packages": self.packages.len(),
+                                    })),
+                                });
+                            }
                         }
                     }
 
@@ -1499,6 +1946,97 @@ impl ColkeApp {
                         }
                     }
 
+                    if !dry_run {
+                        // Emit grouped failure events (1 event per distinct error_code) to Metri
+                        let mut grouped_failures: HashMap<
+                            (&'static str, &'static str, &'static str),
+                            Vec<&ActionResultRecord>,
+                        > = HashMap::new();
+                        for r in results.iter().filter(|r| !r.success) {
+                            let (code, title) = classify_action_failure(r.action, &r.raw_output);
+                            let cat = match r.action {
+                                DebloatAction::RestoreExisting | DebloatAction::Enable => "restore",
+                                DebloatAction::UninstallUser0 | DebloatAction::Disable => "debloat",
+                            };
+                            grouped_failures
+                                .entry((cat, code, title))
+                                .or_default()
+                                .push(r);
+                        }
+                        let dev_snap = self.current_device_telemetry();
+                        let brand_tag = self
+                            .active_device_info
+                            .as_ref()
+                            .map(|d| d.os_flavor.brand_key().to_string())
+                            .unwrap_or_else(|| "android".into());
+
+                        for ((cat, code, title), group) in grouped_failures {
+                            let pkg_list: Vec<String> =
+                                group.iter().map(|r| r.package_name.clone()).collect();
+                            let sample_stderr: String = group
+                                .iter()
+                                .take(5)
+                                .map(|r| format!("{}: {}", r.package_name, r.raw_output))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "error",
+                                category: cat,
+                                error_code: code.into(),
+                                title: title.into(),
+                                message: format!(
+                                    "{} package(s) failed during {} ({})",
+                                    group.len(),
+                                    cat,
+                                    pkg_list
+                                        .iter()
+                                        .take(5)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                                stack_trace: sample_stderr,
+                                device: dev_snap.clone(),
+                                tags: vec![brand_tag.clone(), cat.into()],
+                                payload: Some(json!({
+                                    "failed_count": group.len(),
+                                    "packages": pkg_list,
+                                    "preset": preset_name.as_deref().unwrap_or("Manual Selection"),
+                                    "compatibility": self
+                                        .active_device_info
+                                        .as_ref()
+                                        .map(|d| format!("{:?}", d.compatibility)),
+                                })),
+                            });
+                        }
+
+                        if succeeded > 0 {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "feature",
+                                severity: "info",
+                                category: "debloat",
+                                error_code: String::new(),
+                                title: "Completed package action session".into(),
+                                message: format!(
+                                    "{succeeded}/{total} packages succeeded (~{})",
+                                    format_bytes(bytes_freed)
+                                ),
+                                stack_trace: String::new(),
+                                device: dev_snap,
+                                tags: vec![brand_tag, "debloat".into(), "feature".into()],
+                                payload: Some(json!({
+                                    "preset": preset_name.as_deref().unwrap_or("Manual Selection"),
+                                    "succeeded": succeeded,
+                                    "failed": failed,
+                                    "backed_up_apks": backed_up_apks,
+                                    "reclaimed_mb": bytes_freed / (1024 * 1024),
+                                    "duration_ms": duration_ms as u64,
+                                })),
+                            });
+                        }
+                    }
+
                     self.completion_summary = Some(CompletionSummary {
                         device_title: dev_title,
                         os_display: os_disp,
@@ -1535,6 +2073,18 @@ impl ColkeApp {
                             self.selected_cache_paths.clear();
                         }
                         Err(e) => {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "tools",
+                                error_code: "CACHE_SCAN_FAILED".into(),
+                                title: "External cache scan failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["tools".into(), "cache-cleaner".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1556,6 +2106,24 @@ impl ColkeApp {
                         c.green,
                     ));
                     if !dry_run {
+                        self.emit_telemetry(TelemetryReportBuilder {
+                            event_type: "feature",
+                            severity: "info",
+                            category: "tools",
+                            error_code: String::new(),
+                            title: "Completed Cache Cleaner session".into(),
+                            message: format!(
+                                "Cache cleanup finished (~{} freed)",
+                                format_bytes(freed_bytes)
+                            ),
+                            stack_trace: String::new(),
+                            device: self.current_device_telemetry(),
+                            tags: vec!["feature".into(), "cache-cleaner".into()],
+                            payload: Some(json!({
+                                "feature": "cache_cleaner",
+                                "reclaimed_mb": freed_bytes / (1024 * 1024),
+                            })),
+                        });
                         self.selected_cache_paths.clear();
                         self.trigger_scan_caches();
                     }
@@ -1574,6 +2142,18 @@ impl ColkeApp {
                             self.selected_memory_pkgs.clear();
                         }
                         Err(e) => {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "tools",
+                                error_code: "MEMORY_SCAN_FAILED".into(),
+                                title: "Memory / RAM scan failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["tools".into(), "memory-cleaner".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1598,6 +2178,24 @@ impl ColkeApp {
                     };
                     self.toast = Some((toast_msg, c.green));
                     if !dry_run {
+                        self.emit_telemetry(TelemetryReportBuilder {
+                            event_type: "feature",
+                            severity: "info",
+                            category: "tools",
+                            error_code: String::new(),
+                            title: "Completed Memory Cleaner session".into(),
+                            message: format!(
+                                "RAM optimizer finished (delta {} MB)",
+                                delta_kb / 1024
+                            ),
+                            stack_trace: String::new(),
+                            device: self.current_device_telemetry(),
+                            tags: vec!["feature".into(), "memory-cleaner".into()],
+                            payload: Some(json!({
+                                "feature": "memory_cleaner",
+                                "freed_ram_mb": delta_kb.max(0) / 1024,
+                            })),
+                        });
                         self.selected_memory_pkgs.clear();
                         self.trigger_scan_memory();
                     }
@@ -1617,6 +2215,18 @@ impl ColkeApp {
                             self.selected_media_paths.clear();
                         }
                         Err(e) => {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "tools",
+                                error_code: "MEDIA_SCAN_FAILED".into(),
+                                title: "Largest media scan failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["tools".into(), "media-cleaner".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1629,6 +2239,18 @@ impl ColkeApp {
                             open_file_default(&local_path);
                         }
                         Err(e) => {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "warning",
+                                category: "tools",
+                                error_code: "MEDIA_PREVIEW_FAILED".into(),
+                                title: "Media file preview pull failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["tools".into(), "media-cleaner".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -1647,6 +2269,31 @@ impl ColkeApp {
                             self.log(msg.clone());
                             let dry = summary.dry_run;
                             let del_cnt = summary.deleted_count;
+                            if !dry {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "feature",
+                                    severity: "info",
+                                    category: "tools",
+                                    error_code: String::new(),
+                                    title: "Completed Largest Media Cleaner session".into(),
+                                    message: format!(
+                                        "{} backed up, {} deleted (~{})",
+                                        summary.backed_up_count,
+                                        summary.deleted_count,
+                                        format_bytes(summary.bytes_reclaimed)
+                                    ),
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["feature".into(), "media-cleaner".into()],
+                                    payload: Some(json!({
+                                        "feature": "media_cleaner",
+                                        "backed_up": summary.backed_up_count,
+                                        "deleted": summary.deleted_count,
+                                        "reclaimed_mb": summary.bytes_reclaimed / (1024 * 1024),
+                                        "auto_backup": self.settings.auto_backup_media,
+                                    })),
+                                });
+                            }
                             self.last_media_result = Some(summary);
                             self.toast = Some((msg, c.green));
                             if !dry && del_cnt > 0 {
@@ -1655,7 +2302,73 @@ impl ColkeApp {
                             }
                         }
                         Err(e) => {
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "error",
+                                severity: "error",
+                                category: "tools",
+                                error_code: "MEDIA_CLEAN_FAILED".into(),
+                                title: "Media backup/delete operation failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["tools".into(), "media-cleaner".into()],
+                                payload: None,
+                            });
                             self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::BugReportSent(res) => {
+                    self.bug_report_sending = false;
+                    match res {
+                        Ok(receipt) => {
+                            self.log(format!(
+                                "Bug report delivered to Metri (event #{}, issue #{}).",
+                                receipt.event_id, receipt.issue_id
+                            ));
+                            self.bug_report_title.clear();
+                            self.bug_report_message.clear();
+                            self.show_bug_report_modal = false;
+                            let suffix = if receipt.event_id > 0 {
+                                format!(" (Event #{})", receipt.event_id)
+                            } else {
+                                String::new()
+                            };
+                            self.toast = Some((
+                                format!(
+                                    "{}{suffix}",
+                                    tr(
+                                        self.settings.language,
+                                        "Terima kasih! Laporan terkirim ke Bug Tracker Metri",
+                                        "Thank you! Report delivered to Metri Bug Tracker"
+                                    )
+                                ),
+                                c.green,
+                            ));
+                        }
+                        Err(e) => {
+                            self.log(format!("Bug report delivery failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::TelemetryTestDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(receipt) => {
+                            let msg = format!(
+                                "Terkoneksi ke {} (Event #{})",
+                                telemetry::resolve_base_url(),
+                                receipt.event_id
+                            );
+                            self.log(format!("Metri telemetry ping OK: {msg}"));
+                            self.telemetry_test_status = Some(Ok(msg.clone()));
+                            self.toast = Some((msg, c.green));
+                        }
+                        Err(e) => {
+                            self.log(format!("Metri telemetry ping failed: {e}"));
+                            self.telemetry_test_status = Some(Err(e.clone()));
+                            self.toast = Some((e, c.amber));
                         }
                     }
                 }
@@ -2745,6 +3458,195 @@ impl ColkeApp {
             self.trigger_download_update_installer(url, name);
         }
     }
+
+    fn render_bug_report_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        if !self.show_bug_report_modal {
+            return;
+        }
+        let c = self.colors();
+        let lang = self.settings.language;
+        let configured = telemetry::is_configured();
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut close = false;
+        let mut send_now = false;
+
+        egui::Window::new(tr(
+            lang,
+            "Laporkan Bug / Kirim Feedback (Metri)",
+            "Report Bug / Send Feedback (Metri)",
+        ))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(540.0)
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, "METRI BUG TRACKER", c.accent, c.blue_bg);
+                ui.label(
+                    RichText::new(telemetry::resolve_base_url())
+                        .monospace()
+                        .size(11.0)
+                        .color(c.muted),
+                );
+            });
+            ui.add_space(6.0);
+
+            if !configured {
+                Frame::new()
+                    .fill(c.amber_bg)
+                    .stroke(Stroke::new(1.0, c.amber_border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Build lokal ini belum menyertakan COLKEAPP_METRI_KEY. Rilis resmi GitHub otomatis mengaktifkan pengiriman langsung ke metri.reatoz.com.",
+                                "This local build has no COLKEAPP_METRI_KEY set. Official GitHub releases automatically bundle telemetry delivery to metri.reatoz.com.",
+                            ))
+                            .size(11.5)
+                            .color(c.amber),
+                        );
+                    });
+                ui.add_space(8.0);
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(lang, "Jenis:", "Type:"))
+                        .size(12.0)
+                        .color(c.text_secondary),
+                );
+                ui.selectable_value(
+                    &mut self.bug_report_is_feedback,
+                    false,
+                    tr(lang, "Laporkan Bug / Error", "Bug / Error Report"),
+                );
+                ui.selectable_value(
+                    &mut self.bug_report_is_feedback,
+                    true,
+                    tr(lang, "Saran / Request Fitur", "Feedback / Feature Request"),
+                );
+            });
+            ui.add_space(6.0);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(lang, "Kategori:", "Category:"))
+                        .size(12.0)
+                        .color(c.text_secondary),
+                );
+                egui::ComboBox::from_id_salt("bug_report_category_cb")
+                    .width(240.0)
+                    .selected_text(self.bug_report_category.label(lang))
+                    .show_ui(ui, |ui| {
+                        for cat in [
+                            BugReportCategory::Debloat,
+                            BugReportCategory::Adb,
+                            BugReportCategory::WirelessAdb,
+                            BugReportCategory::Restore,
+                            BugReportCategory::Tools,
+                            BugReportCategory::DeviceCheck,
+                            BugReportCategory::Ui,
+                            BugReportCategory::Other,
+                        ] {
+                            ui.selectable_value(&mut self.bug_report_category, cat, cat.label(lang));
+                        }
+                    });
+            });
+            ui.add_space(8.0);
+
+            ui.label(
+                RichText::new(tr(lang, "Judul Singkat *", "Short Summary *"))
+                    .size(12.0)
+                    .strong(),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bug_report_title)
+                    .desired_width(ui.available_width())
+                    .hint_text(tr(
+                        lang,
+                        "Contoh: Gagal uninstall aplikasi GetApps di HyperOS 3",
+                        "e.g. Failed to uninstall GetApps package on HyperOS 3",
+                    )),
+            );
+            ui.add_space(8.0);
+
+            ui.label(
+                RichText::new(tr(lang, "Detail & Langkah Reproduksi", "Details & Steps to Reproduce"))
+                    .size(12.0)
+                    .strong(),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut self.bug_report_message)
+                    .desired_width(ui.available_width())
+                    .desired_rows(4)
+                    .hint_text(tr(
+                        lang,
+                        "Ceritakan apa yang terjadi atau fitur apa yang Anda inginkan...",
+                        "Describe what happened or what feature you would like...",
+                    )),
+            );
+            ui.add_space(8.0);
+
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.checkbox(
+                        &mut self.bug_report_include_device,
+                        tr(
+                            lang,
+                            "Sertakan info model HP & versi OS (anonim, tanpa nomor serial)",
+                            "Attach phone model & OS version (anonymous, no serial number)",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.bug_report_include_logs,
+                        tr(
+                            lang,
+                            "Sertakan 25 baris log terakhir (serial, IP LAN & username otomatis disensor)",
+                            "Attach last 25 log lines (serials, LAN IPs & usernames auto-scrubbed)",
+                        ),
+                    );
+                });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.hyperlink_to(
+                    RichText::new("GitHub Issues →").size(11.5).color(c.muted),
+                    "https://github.com/agusiriawan/colkeapp/issues",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_send = configured
+                        && !self.bug_report_sending
+                        && !self.bug_report_title.trim().is_empty();
+                    let btn_lbl = if self.bug_report_sending {
+                        tr(lang, "Mengirim...", "Sending...")
+                    } else {
+                        tr(lang, "Kirim Laporan", "Send Report")
+                    };
+                    if primary_button(ui, &c, btn_lbl, can_send, c.accent_btn).clicked() {
+                        send_now = true;
+                    }
+                    if ui.button(tr(lang, "Batal", "Cancel")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+
+        if send_now {
+            self.trigger_send_manual_bug_report();
+        }
+        if close {
+            self.show_bug_report_modal = false;
+        }
+    }
 }
 
 impl eframe::App for ColkeApp {
@@ -2893,6 +3795,18 @@ impl eframe::App for ColkeApp {
 
                         if ui.button("Wi-Fi ADB").clicked() {
                             self.show_wireless_modal = true;
+                        }
+
+                        if ui
+                            .button(tr(lang, "Lapor Bug", "Report Bug"))
+                            .on_hover_text(tr(
+                                lang,
+                                "Kirim laporan bug atau saran langsung ke Metri Bug Tracker (anonim).",
+                                "Send a bug report or feedback directly to Metri Bug Tracker (anonymous).",
+                            ))
+                            .clicked()
+                        {
+                            self.show_bug_report_modal = true;
                         }
 
                         if ui
@@ -3278,6 +4192,7 @@ impl eframe::App for ColkeApp {
         self.render_usb_guide_modal(ui.ctx(), scope.with("modal_usb_guide_bg"));
         self.render_media_confirmation_modal(ui.ctx(), scope.with("modal_media_bg"));
         self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
+        self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
         self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
     }
 }
