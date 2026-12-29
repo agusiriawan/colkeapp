@@ -1728,18 +1728,37 @@ impl ColkeApp {
                                 .reported_telemetry_keys
                                 .insert("adb_binary_error".to_string())
                             {
-                                self.emit_telemetry(TelemetryReportBuilder {
-                                    event_type: "fail",
-                                    severity: "warning",
-                                    category: "adb",
-                                    error_code: "ADB_BINARY_ERROR".into(),
-                                    title: "ADB binary check failed".into(),
-                                    message: e,
-                                    stack_trace: String::new(),
-                                    device: None,
-                                    tags: vec!["adb".into()],
-                                    payload: None,
-                                });
+                                let err_low = e.to_lowercase();
+                                let missing_binary = err_low.contains("program not found")
+                                    || err_low.contains("cannot find the file")
+                                    || err_low.contains("no such file");
+                                if missing_binary {
+                                    self.emit_telemetry(TelemetryReportBuilder {
+                                        event_type: "diagnostic",
+                                        severity: "info",
+                                        category: "adb",
+                                        error_code: "ADB_NOT_INSTALLED".into(),
+                                        title: "ADB binary not yet installed on host".into(),
+                                        message: e,
+                                        stack_trace: String::new(),
+                                        device: None,
+                                        tags: vec!["adb".into(), "onboarding".into()],
+                                        payload: None,
+                                    });
+                                } else {
+                                    self.emit_telemetry(TelemetryReportBuilder {
+                                        event_type: "fail",
+                                        severity: "warning",
+                                        category: "adb",
+                                        error_code: "ADB_BINARY_ERROR".into(),
+                                        title: "ADB binary check failed".into(),
+                                        message: e,
+                                        stack_trace: String::new(),
+                                        device: None,
+                                        tags: vec!["adb".into()],
+                                        payload: None,
+                                    });
+                                }
                             }
                         }
                     }
@@ -1814,16 +1833,21 @@ impl ColkeApp {
                                 crate::models::AdbConnectionState::Unauthorized
                             ) {
                                 self.emit_telemetry(TelemetryReportBuilder {
-                                    event_type: "fail",
-                                    severity: "warning",
+                                    event_type: "diagnostic",
+                                    severity: "info",
                                     category: "adb",
                                     error_code: "ADB_UNAUTHORIZED".into(),
-                                    title: "Device reported ADB unauthorized after connect".into(),
+                                    title: "Device waiting for RSA USB debugging authorization"
+                                        .into(),
                                     message: "RSA debugging prompt not yet accepted on phone."
                                         .into(),
                                     stack_trace: String::new(),
                                     device: None,
-                                    tags: vec!["adb".into(), "unauthorized".into()],
+                                    tags: vec![
+                                        "adb".into(),
+                                        "unauthorized".into(),
+                                        "onboarding".into(),
+                                    ],
                                     payload: Some(json!({
                                         "wireless": info.serial.contains(':'),
                                         "connection_state": info.connection_state.label(),

@@ -2,6 +2,12 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.4.3] - 2026-12-29
+
+### Improved
+- **Plug-and-Play Bundled ADB for Windows Releases (`.github/workflows/release.yml`)**: Official Google Android Platform-Tools (`platform-tools/adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`, and `NOTICE.txt`) are now bundled directly inside `ColkeApp-v*-windows-x64.zip` and verified during CI — Windows users can launch ColkeApp and connect phones immediately without waiting to download ADB manually.
+- **Cleaner Onboarding Telemetry Classification (`src/app.rs`)**: Normal first-run onboarding states (`ADB_NOT_INSTALLED` on hosts without ADB yet and `ADB_UNAUTHORIZED` while waiting for the user to tap *Allow* on the phone) are now emitted as informational diagnostics (`diagnostic` / `info`) so they stay visible in Metri Events & Analytics without creating false Open Issues, while genuine ADB execution failures continue reporting as `fail` / `ADB_BINARY_ERROR`.
+
 ## [1.4.2] - 2026-12-29
 
 ### Fixed

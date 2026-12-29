@@ -143,6 +143,26 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.4.3",
+        date: "2026-12-29",
+        headline_id: "Bundle ADB Resmi Langsung di Rilis Windows (Plug-and-Play) & Telemetri Onboarding Bersih",
+        headline_en: "Bundled Official ADB in Windows Releases (Plug-and-Play) & Cleaner Onboarding Telemetry",
+        items: &[
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Added,
+                text_id: "Rilis Windows (`ColkeApp-v*-windows-x64.zip`) kini langsung menyertakan Google Android Platform-Tools (`platform-tools/adb.exe` + DLL resmi), sehingga pengguna Windows baru bisa langsung colok HP tanpa perlu unduh ADB manual terlebih dahulu.",
+                text_en: "Windows releases (`ColkeApp-v*-windows-x64.zip`) now bundle official Google Android Platform-Tools (`platform-tools/adb.exe` + DLLs) out of the box so new Windows users can connect phones immediately without manual ADB downloads.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "Status onboarding normal (`ADB belum terpasang` dan `menunggu izin RSA di HP`) kini diklasifikasikan sebagai diagnostik informasional (`info`) sehingga hanya error ADB nyata yang masuk antrean issue.",
+                text_en: "Normal onboarding states (missing host ADB and waiting for RSA USB debugging approval) are now classified as informational diagnostics (`info`) so only real ADB execution errors trigger issue alerts.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.4.2",
         date: "2026-12-29",
         headline_id: "Fix Fallback Preload OEM (Facemoji HyperOS & ColorOS), Deteksi ADB Portable & Label ROM Rapi",
