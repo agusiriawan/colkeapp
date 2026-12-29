@@ -2,6 +2,17 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.6.1] - 2026-12-30
+
+### Fixed
+- **Windows GPU / OpenGL Crash Stability (`Cargo.toml`, `src/main.rs`, Metri Issues `#13` & `#14`)**:
+  - Restricted Windows `wgpu` backend selection to `DX12 | VULKAN` (excluding the crash-prone `wgpu-hal` GLES/WGL path that panicked on `wglMakeCurrent` under older Intel/AMD GPU drivers and Remote Desktop sessions), with automatic fallback to the native `egui_glow` OpenGL renderer plus optional `--glow` / `--opengl` CLI flags.
+- **Samsung Device Policy Manager (`DELETE_FAILED_DEVICE_POLICY_MANAGER`) Fallback (`src/adb.rs`, Metri Issue `#15`)**:
+  - Added `delete_failed_device_policy_manager` to `should_fallback_to_disable()`, allowing OEM/Microsoft packages protected by Device Policy Manager (such as `com.microsoft.appmanager` on Samsung One UI) to gracefully fall back to `pm disable-user --user 0` and reversible Soft-Freeze with full 1-Click Restore support.
+
+### Coming Soon (Preview Clue)
+- **Menu `Experimental` (Custom ROM, Bootloader & Flash ColkeApp)**: Fondasi awal menu **Experimental** mulai dipersiapkan di balik layar. Menu ini sementara masih disembunyikan untuk pengujian internal dan akan dimunculkan secara resmi nanti setelah kesiapan kompatibilitas Custom ROM, pemeriksaan Bootloader, dan alur Flash ColkeApp benar-benar matang dan lulus uji coba.
+
 ## [1.6.0] - 2026-12-29
 
 ### Added

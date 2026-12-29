@@ -4,10 +4,10 @@ use crate::models::format_epoch_date;
 use crate::network::APP_VERSION;
 use crate::telemetry;
 use crate::ui::{
-    ThemeColors, badge, brand_emblem, card_frame, kpi_card, primary_button, status_dot,
-    subtle_card_frame,
+    ThemeColors, ToolIconKind, badge, brand_emblem, card_frame, kpi_card, primary_button,
+    status_dot, subtle_card_frame, tool_icon,
 };
-use egui::{RichText, ScrollArea, Ui};
+use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
 
 struct SupportedBrandEntry {
     brand: &'static str,
@@ -142,6 +142,32 @@ struct ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
+    ChangelogRelease {
+        version: "v1.6.1",
+        date: "2026-12-30",
+        headline_id: "Fix Crash GPU/OpenGL di Windows, Fallback Samsung Device Policy Manager & Clue Menu Experimental",
+        headline_en: "Windows GPU/OpenGL Crash Fix, Samsung Device Policy Manager Fallback & Experimental Menu Clue",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Perbaikan stabilitas grafis di **Windows**: `wgpu` kini memprioritaskan backend `DX12 | VULKAN` (menghindari crash driver GLES/WGL pada GPU lawas/Remote Desktop) dilengkapi fallback otomatis ke renderer native `OpenGL (glow)` serta flag CLI `--glow`.",
+                text_en: "Fixed **Windows** GPU/graphics startup & rendering crashes by restricting `wgpu` to `DX12 | VULKAN` (bypassing crash-prone GLES/WGL paths on older drivers/RDP) with automatic fallback to native `egui_glow` OpenGL and a `--glow` CLI flag.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "Perluasan fallback non-root otomatis untuk paket yang diblokir `DELETE_FAILED_DEVICE_POLICY_MANAGER` (seperti `com.microsoft.appmanager` di Samsung One UI) agar otomatis beralih ke `pm disable-user` / Soft-Freeze yang aman & bisa di-restore 1-klik.",
+                text_en: "Expanded automatic non-root fallback for packages blocked by `DELETE_FAILED_DEVICE_POLICY_MANAGER` (e.g. `com.microsoft.appmanager` on Samsung One UI) to gracefully engage `pm disable-user` / reversible Soft-Freeze with 1-click restore.",
+            },
+            ChangelogItem {
+                tag: "PREVIEW",
+                kind: ChangeKind::Security,
+                text_id: "Clue fitur mendatang — **Menu Experimental**: fondasi awal sedang disiapkan & diujicoba secara internal. Menu ini akan dimunculkan nanti setelah kesiapan Custom ROM, Bootloader, dan modul Flash ColkeApp benar-benar matang dan lolos uji coba.",
+                text_en: "Upcoming feature clue — **Experimental Menu**: early foundations are being prepared & tested internally and will be revealed publicly once Custom ROM readiness, Bootloader checks, and ColkeApp's Flash workflow are battle-tested.",
+            },
+        ],
+    },
     ChangelogRelease {
         version: "v1.6.0",
         date: "2026-12-29",
@@ -1221,6 +1247,46 @@ fn render_changelog(ui: &mut Ui, c: &ThemeColors, lang: Language) {
                 });
             });
             ui.add_space(8.0);
+
+            // Upcoming Roadmap / Teaser Clue for Experimental Lab (hidden for developer testing)
+            Frame::new()
+                .fill(c.amber_bg)
+                .stroke(Stroke::new(1.1, c.amber_border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        tool_icon(ui, ToolIconKind::Flask, 34.0, c.amber, c.bg_card, true);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                badge(ui, "COMING SOON", c.amber, c.bg_card);
+                                badge(ui, "EXPERIMENTAL", c.text_secondary, c.bg_card);
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Sneak Peek: Menu Experimental (Custom ROM, Bootloader & Flash)",
+                                        "Sneak Peek: Experimental Menu (Custom ROM, Bootloader & Flash)",
+                                    ))
+                                    .size(13.5)
+                                    .strong()
+                                    .color(c.text),
+                                );
+                            });
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Menu Experimental saat ini sedang disiapkan dan diujicoba secara internal. Menu ini akan dimunculkan untuk semua pengguna nanti setelah kesiapan kompatibilitas Custom ROM, pemeriksaan Bootloader, dan modul Flash ColkeApp benar-benar siap dan teruji aman.",
+                                    "The Experimental menu is currently under internal preparation and testing. It will be revealed publicly once Custom ROM readiness, Bootloader checks, and ColkeApp's Flash workflow are fully tested and ready for safe everyday use.",
+                                ))
+                                .size(12.0)
+                                .color(c.text_secondary),
+                            );
+                        });
+                    });
+                });
+            ui.add_space(10.0);
 
             for (idx, rel) in CHANGELOG_RELEASES.iter().enumerate() {
                 card_frame(c).show(ui, |ui| {

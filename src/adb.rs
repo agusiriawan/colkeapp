@@ -2792,6 +2792,7 @@ pub fn should_fallback_to_disable(output: &str) -> bool {
         || lower.contains("delete_failed_internal_error")
         || lower.contains("uninstall_failed_internal_error")
         || lower.contains("delete_failed_user_restricted")
+        || lower.contains("delete_failed_device_policy_manager")
         || lower.contains("package is non-disable")
         || lower.contains("package is protected")
         || lower.contains("non-disableable")
@@ -2972,6 +2973,9 @@ Current Device Policy Manager state:
         assert!(should_fallback_to_disable("Failure [-1000]"));
         assert!(should_fallback_to_disable(
             "Failure [DELETE_FAILED_INTERNAL_ERROR]"
+        ));
+        assert!(should_fallback_to_disable(
+            "Failure [DELETE_FAILED_DEVICE_POLICY_MANAGER]"
         ));
         assert!(should_fallback_to_disable(
             "Failure: package is non-disable"

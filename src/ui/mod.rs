@@ -1,5 +1,6 @@
 pub mod about_view;
 pub mod device_view;
+pub mod experimental_view;
 pub mod history_view;
 pub mod kpi_view;
 pub mod packages_view;
@@ -478,6 +479,7 @@ pub enum ToolIconKind {
     BackupZip,
     InfoSpark,
     Trophy,
+    Flask,
 }
 
 /// Allocates and paints a crisp vector squircle icon for Deck Cards, headers, and empty states.
@@ -913,6 +915,52 @@ fn paint_icon_glyph(
                 ],
                 Stroke::new(sw * 1.35, fg),
             );
+        }
+        ToolIconKind::Flask => {
+            // Crisp laboratory Erlenmeyer flask (rim + neck + flared conical base + liquid fill)
+            let rim_y = c.y - s * 0.90;
+            let neck_w = s * 0.28;
+            let neck_bot_y = c.y - s * 0.26;
+            let base_y = c.y + s * 0.88;
+            let base_w = s * 0.82;
+
+            // Liquid fill in lower cone
+            let liq_y = c.y + s * 0.26;
+            let liq_w = s * 0.54;
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - liq_w, liq_y),
+                    Pos2::new(c.x + liq_w, liq_y),
+                    Pos2::new(c.x + base_w, base_y),
+                    Pos2::new(c.x - base_w, base_y),
+                ],
+                fg.linear_multiply(0.24),
+                Stroke::NONE,
+            ));
+
+            // Rim bar
+            p.line_segment(
+                [
+                    Pos2::new(c.x - neck_w * 1.35, rim_y),
+                    Pos2::new(c.x + neck_w * 1.35, rim_y),
+                ],
+                Stroke::new(sw * 1.05, fg),
+            );
+            // Flask outline
+            let pts = [
+                Pos2::new(c.x - neck_w, rim_y),
+                Pos2::new(c.x - neck_w, neck_bot_y),
+                Pos2::new(c.x - base_w, base_y),
+                Pos2::new(c.x + base_w, base_y),
+                Pos2::new(c.x + neck_w, neck_bot_y),
+                Pos2::new(c.x + neck_w, rim_y),
+            ];
+            for i in 0..(pts.len() - 1) {
+                p.line_segment([pts[i], pts[i + 1]], Stroke::new(sw, fg));
+            }
+            // Bubble dots inside liquid
+            p.circle_filled(Pos2::new(c.x - s * 0.16, c.y + s * 0.56), sw * 0.58, fg);
+            p.circle_filled(Pos2::new(c.x + s * 0.22, c.y + s * 0.44), sw * 0.45, fg);
         }
     }
 }

@@ -1,4 +1,5 @@
 use crate::adb::{AdbClient, open_file_default, reveal_in_file_manager};
+use crate::experimental::{self, CustomRomReport, ExperimentalDeviceProfile};
 use crate::history::{
     export_full_backup_zip, import_full_backup_zip, load_history, load_settings,
     record_art_boost_win, record_cache_win, record_hibernate_win, record_junk_win,
@@ -25,8 +26,8 @@ use crate::telemetry::{
 };
 use crate::ui::{
     ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, device_view,
-    history_view, kpi_card, kpi_view, packages_view, paint_mini_icon, phone_stage, presets_view,
-    primary_button, status_dot, tool_icon, tools_view, wizard_bar,
+    experimental_view, history_view, kpi_card, kpi_view, packages_view, paint_mini_icon,
+    phone_stage, presets_view, primary_button, status_dot, tool_icon, tools_view, wizard_bar,
 };
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
@@ -44,7 +45,16 @@ pub enum ActiveTab {
     Packages,
     History,
     Tools,
+    Experimental,
     About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExperimentalRomFilter {
+    All,
+    SupportedOnly,
+    CustomRomsOnly,
+    RecoveryAndGsi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,6 +512,8 @@ enum WorkerEvent {
         freed_bytes: u64,
         dry_run: bool,
     },
+    ExperimentalProbeDone(Result<Box<ExperimentalDeviceProfile>, String>),
+    ExperimentalRomCheckDone(CustomRomReport),
     LogLine(String),
 }
 
@@ -591,6 +603,15 @@ pub struct ColkeApp {
     pub selected_media_paths: BTreeSet<String>,
     pub pending_media_modal: Option<PendingMediaModal>,
     pub last_media_result: Option<MediaCleanResult>,
+
+    // Experimental tab state (Developer preview, hidden until Cmd+Shift+X / Ctrl+Shift+X)
+    pub experimental_unlocked: bool,
+    pub experimental_profile: Option<ExperimentalDeviceProfile>,
+    pub experimental_rom_report: Option<CustomRomReport>,
+    pub experimental_auto_probed: bool,
+    pub experimental_rom_checking: bool,
+    pub experimental_codename_input: String,
+    pub experimental_rom_filter: ExperimentalRomFilter,
 
     // About & Info + Auto-Update state
     pub about_subtab: AboutSubTab,
@@ -723,6 +744,13 @@ impl ColkeApp {
             selected_media_paths: BTreeSet::new(),
             pending_media_modal: None,
             last_media_result: None,
+            experimental_unlocked: false,
+            experimental_profile: None,
+            experimental_rom_report: None,
+            experimental_auto_probed: false,
+            experimental_rom_checking: false,
+            experimental_codename_input: String::new(),
+            experimental_rom_filter: ExperimentalRomFilter::All,
             about_subtab: AboutSubTab::AboutAndCredits,
             supported_search_query: String::new(),
             update_check_status: None,
@@ -2159,6 +2187,11 @@ impl ColkeApp {
                         self.media_scanned = false;
                         self.selected_media_paths.clear();
                         self.last_media_result = None;
+                        self.experimental_profile = None;
+                        self.experimental_auto_probed = false;
+                        if next_serial.is_some() {
+                            self.experimental_rom_report = None;
+                        }
                     }
 
                     match packages {
@@ -3058,8 +3091,146 @@ impl ColkeApp {
                         self.trigger_scan_deep_junk();
                     }
                 }
+                WorkerEvent::ExperimentalProbeDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(prof_box) => {
+                            let prof = *prof_box;
+                            self.log(format!(
+                                "Experimental probe OK: {} ({}) • SoC: {} • Kernel: {} ({}) • Android {} (API {})",
+                                prof.model,
+                                prof.codename,
+                                prof.soc_marketing_name,
+                                prof.kernel_short,
+                                prof.gki_status.badge_label(),
+                                prof.android_version,
+                                prof.sdk_int
+                            ));
+                            let code = prof.codename.clone();
+                            let brand = prof.brand.clone();
+                            let model = prof.model.clone();
+                            self.experimental_codename_input = code.clone();
+                            self.experimental_profile = Some(prof.clone());
+                            if !code.is_empty() {
+                                self.trigger_experimental_rom_check(code, brand, model, Some(prof));
+                            }
+                        }
+                        Err(e) => {
+                            self.log(format!("Experimental hardware probe failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::ExperimentalRomCheckDone(report) => {
+                    self.experimental_rom_checking = false;
+                    self.log(format!(
+                        "Custom ROM repo check for `{}`: {} official ROM, {} archive, {} recovery.",
+                        report.codename,
+                        report.official_rom_count(),
+                        report.archive_rom_count(),
+                        report.official_recovery_count()
+                    ));
+                    self.experimental_rom_report = Some(report);
+                }
             }
         }
+    }
+
+    // ==================== EXPERIMENTAL (SOC / KERNEL / CUSTOM ROM) ====================
+
+    pub fn toggle_experimental_mode(&mut self) {
+        let c = self.colors();
+        let lang = self.settings.language;
+        let shortcut = if cfg!(target_os = "macos") {
+            "Cmd+Shift+X"
+        } else {
+            "Ctrl+Shift+X"
+        };
+        let (next_unlocked, next_tab) =
+            toggle_experimental_state(self.experimental_unlocked, self.active_tab);
+        self.experimental_unlocked = next_unlocked;
+        self.active_tab = next_tab;
+
+        if self.experimental_unlocked {
+            self.log(format!(
+                "Developer preview enabled via {shortcut}: Experimental tab unlocked."
+            ));
+            self.toast = Some((
+                format!(
+                    "{} ({shortcut})",
+                    tr(
+                        lang,
+                        "Mode Developer: Menu Experimental dibuka — tekan lagi untuk menyembunyikan",
+                        "Developer Mode: Experimental menu unlocked — press again to hide"
+                    )
+                ),
+                c.amber,
+            ));
+        } else {
+            self.log("Experimental tab hidden.");
+            self.toast = Some((
+                tr(
+                    lang,
+                    "Menu Experimental disembunyikan.",
+                    "Experimental menu hidden.",
+                )
+                .into(),
+                c.muted,
+            ));
+        }
+    }
+
+    pub fn trigger_experimental_probe(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(info) = self.active_device_info.clone() else {
+            return;
+        };
+        let lang = self.settings.language;
+        self.busy_message = Some(
+            tr(
+                lang,
+                "Membaca SoC, Kernel & info Custom ROM...",
+                "Probing SoC, Kernel & Custom ROM specs...",
+            )
+            .into(),
+        );
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = experimental::probe_device_hardware(
+                &adb,
+                &info.serial,
+                info.os_flavor,
+                &info.os_display,
+            )
+            .map(Box::new);
+            let _ = tx.send(WorkerEvent::ExperimentalProbeDone(res));
+        });
+    }
+
+    pub fn trigger_experimental_rom_check(
+        &mut self,
+        codename: String,
+        brand: String,
+        model: String,
+        profile: Option<ExperimentalDeviceProfile>,
+    ) {
+        let trimmed = codename.trim().to_lowercase();
+        if self.experimental_rom_checking || trimmed.is_empty() {
+            return;
+        }
+        self.experimental_rom_checking = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "Checking live Custom ROM & Recovery repos for codename `{trimmed}`..."
+            )));
+            let report =
+                experimental::check_custom_rom_repos(&trimmed, &brand, &model, profile.as_ref());
+            let _ = tx.send(WorkerEvent::ExperimentalRomCheckDone(report));
+        });
     }
 
     // ==================== PERFORMANCE SUITE WORKERS ====================
@@ -4799,7 +4970,16 @@ impl eframe::App for ColkeApp {
         self.poll_worker();
         self.maybe_poll_usb_hotplug(ui.ctx());
         self.maybe_poll_github_updates(ui.ctx());
-        if self.is_busy() {
+
+        // Hidden developer shortcut: Cmd+Shift+X (macOS) / Ctrl+Shift+X (Windows/Linux)
+        if ui.ctx().input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::X)
+        }) {
+            self.toggle_experimental_mode();
+        }
+        if self.is_busy() || self.experimental_rom_checking {
             ui.ctx().request_repaint();
         } else {
             // Keep bottom-right live status clock ticking smoothly every second.
@@ -4909,6 +5089,16 @@ impl eframe::App for ColkeApp {
                         "History",
                         None,
                     );
+                    if self.experimental_unlocked {
+                        top_nav_item(
+                            ui,
+                            &c,
+                            &mut self.active_tab,
+                            ActiveTab::Experimental,
+                            "Experimental",
+                            None,
+                        );
+                    }
                     top_nav_item(
                         ui,
                         &c,
@@ -5372,6 +5562,10 @@ impl eframe::App for ColkeApp {
                     ActiveTab::Packages => packages_view::render(self, ui),
                     ActiveTab::History => history_view::render(self, ui),
                     ActiveTab::Tools => tools_view::render(self, ui),
+                    ActiveTab::Experimental if self.experimental_unlocked => {
+                        experimental_view::render(self, ui)
+                    }
+                    ActiveTab::Experimental => device_view::render(self, ui),
                     ActiveTab::About => about_view::render(self, ui),
                 }
             });
@@ -5570,6 +5764,19 @@ fn is_expected_wireless_network_error(err: &str) -> bool {
         || low.contains("failed to pair")
 }
 
+fn toggle_experimental_state(unlocked: bool, current_tab: ActiveTab) -> (bool, ActiveTab) {
+    if !unlocked {
+        (true, ActiveTab::Experimental)
+    } else {
+        let next_tab = if current_tab == ActiveTab::Experimental {
+            ActiveTab::DeviceCheck
+        } else {
+            current_tab
+        };
+        (false, next_tab)
+    }
+}
+
 /// Decides whether a silent background GitHub release check should automatically open
 /// the foreground "Update Available" modal dialog (at most once per release tag per session,
 /// and never for a tag the user explicitly skipped with "Abaikan Versi Ini").
@@ -5629,5 +5836,22 @@ mod tests {
         assert!(!is_expected_wireless_network_error(
             "adb binary panic: unexpected segfault"
         ));
+    }
+
+    #[test]
+    fn developer_shortcut_toggles_experimental_visibility_and_tab_safely() {
+        let (unlocked, tab) = toggle_experimental_state(false, ActiveTab::DeviceCheck);
+        assert!(unlocked);
+        assert_eq!(tab, ActiveTab::Experimental);
+
+        // Hiding while currently on Experimental returns cleanly to DeviceCheck
+        let (unlocked2, tab2) = toggle_experimental_state(true, ActiveTab::Experimental);
+        assert!(!unlocked2);
+        assert_eq!(tab2, ActiveTab::DeviceCheck);
+
+        // Hiding while on another tab keeps the user on that tab
+        let (unlocked3, tab3) = toggle_experimental_state(true, ActiveTab::Tools);
+        assert!(!unlocked3);
+        assert_eq!(tab3, ActiveTab::Tools);
     }
 }

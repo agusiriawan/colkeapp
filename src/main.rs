@@ -1,5 +1,6 @@
 mod adb;
 mod app;
+mod experimental;
 mod history;
 mod i18n;
 mod models;
@@ -16,6 +17,48 @@ use i18n::Language;
 use network::{init_tls, load_cached_uad_database};
 use presets::{builtin_presets, resolve_preset_matches};
 
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
+
+/// Selects safe `wgpu` graphics backends per platform.
+///
+/// On Windows, `wgpu-hal`'s GLES/WGL backend (`Backends::GL`) is prone to `unwrap()` panics in
+/// `wglMakeCurrent` on older Intel/AMD drivers and Remote Desktop sessions (Metri Issues #13/#14).
+/// Restricting Windows `wgpu` to `DX12 | VULKAN` (unless `WGPU_BACKEND` is explicitly overridden)
+/// avoids that path completely; if neither DX12 nor Vulkan is available, `main()` falls back to
+/// `eframe::Renderer::Glow` (native `egui_glow`/`glutin`).
+fn preferred_wgpu_backends(
+    is_windows: bool,
+    env_override: Option<wgpu::Backends>,
+) -> wgpu::Backends {
+    if let Some(explicit) = env_override {
+        return explicit;
+    }
+    if is_windows {
+        wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+    } else {
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    }
+}
+
+fn build_native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
+    let mut wgpu_setup = WgpuSetupCreateNew::without_display_handle();
+    wgpu_setup.instance_descriptor.backends =
+        preferred_wgpu_backends(cfg!(target_os = "windows"), wgpu::Backends::from_env());
+
+    eframe::NativeOptions {
+        renderer,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ColkeApp — Android Debloater")
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([980.0, 660.0]),
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: WgpuSetup::CreateNew(wgpu_setup),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 fn main() -> eframe::Result {
     init_tls();
     telemetry::install_panic_hook();
@@ -26,19 +69,34 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ColkeApp — Android Debloater")
-            .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([980.0, 660.0]),
-        ..Default::default()
+    let force_glow = args.iter().any(|a| a == "--glow" || a == "--opengl");
+    let primary_renderer = if force_glow {
+        eframe::Renderer::Glow
+    } else {
+        eframe::Renderer::Wgpu
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "ColkeApp",
-        options,
+        build_native_options(primary_renderer),
         Box::new(|cc| Ok(Box::new(ColkeApp::new(cc)))),
-    )
+    );
+
+    if let Err(wgpu_err) = res {
+        if primary_renderer == eframe::Renderer::Wgpu {
+            eprintln!(
+                "ColkeApp: wgpu renderer failed ({wgpu_err}); falling back to OpenGL (glow) renderer..."
+            );
+            return eframe::run_native(
+                "ColkeApp",
+                build_native_options(eframe::Renderer::Glow),
+                Box::new(|cc| Ok(Box::new(ColkeApp::new(cc)))),
+            );
+        }
+        return Err(wgpu_err);
+    }
+
+    Ok(())
 }
 
 fn run_cli_check() {
@@ -127,5 +185,24 @@ fn run_cli_check() {
                 Err(e) => eprintln!("Scan packages error: {e}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_wgpu_backends_exclude_unstable_gles_unless_overridden() {
+        let win = preferred_wgpu_backends(true, None);
+        assert!(win.contains(wgpu::Backends::DX12));
+        assert!(win.contains(wgpu::Backends::VULKAN));
+        assert!(!win.contains(wgpu::Backends::GL));
+
+        let non_win = preferred_wgpu_backends(false, None);
+        assert!(non_win.contains(wgpu::Backends::PRIMARY));
+
+        let forced = preferred_wgpu_backends(true, Some(wgpu::Backends::GL));
+        assert_eq!(forced, wgpu::Backends::GL);
     }
 }

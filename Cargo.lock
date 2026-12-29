@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "colke-app"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "chrono",
  "dirs",
@@ -857,6 +857,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "egui_system_font_provider",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",

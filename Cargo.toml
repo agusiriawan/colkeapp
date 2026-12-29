@@ -1,6 +1,6 @@
 [package]
 name = "colke-app"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 description = "ColkeApp — Open-Source Cross-Platform Android Debloater Desktop App (Pure Rust)"
 license = "MIT"
@@ -13,7 +13,7 @@ name = "ColkeApp"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.38"
+eframe = { version = "0.38", features = ["glow"] }
 egui = "0.38"
 egui_extras = "0.38"
 serde = { version = "1", features = ["derive"] }
