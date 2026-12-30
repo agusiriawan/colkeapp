@@ -598,10 +598,12 @@ pub fn launch_interactive_ssh_terminal(
         cfg.username.trim()
     };
     let port = if cfg.port == 0 { 22 } else { cfg.port };
+    #[cfg_attr(target_os = "windows", allow(unused_variables))]
     let hint = board_id_hint
         .filter(|s| !s.trim().is_empty())
         .map(|id| format!("echo 'ColkeApp Hint: Jalankan armbian-install -> pilih ID {id} -> pilih 1 (ext4)'; "))
         .unwrap_or_default();
+    #[cfg_attr(target_os = "windows", allow(unused_variables))]
     let ssh_cmd = format!("{hint}ssh -p {port} {user}@{host}");
 
     #[cfg(target_os = "macos")]

@@ -968,6 +968,7 @@ fn list_removable_disks_macos() -> Result<Vec<RemovableDisk>, String> {
     Ok(results)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_macos_whole_disks_plist(xml: &str) -> Vec<String> {
     let Some(start) = xml.find("<key>WholeDisks</key>") else {
         return Vec::new();
@@ -1000,6 +1001,7 @@ pub fn parse_macos_whole_disks_plist(xml: &str) -> Vec<String> {
     out
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_macos_disk_info_plist(disk_id: &str, xml: &str) -> Option<RemovableDisk> {
     let is_internal = plist_bool(xml, "Internal").unwrap_or(true);
     if is_internal {
@@ -1038,6 +1040,7 @@ pub fn parse_macos_disk_info_plist(disk_id: &str, xml: &str) -> Option<Removable
     })
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn plist_string(xml: &str, key: &str) -> Option<String> {
     let needle = format!("<key>{key}</key>");
     let idx = xml.find(&needle)?;
@@ -1059,6 +1062,7 @@ fn plist_string(xml: &str, key: &str) -> Option<String> {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn plist_int(xml: &str, key: &str) -> Option<u64> {
     let needle = format!("<key>{key}</key>");
     let idx = xml.find(&needle)?;
@@ -1074,6 +1078,7 @@ fn plist_int(xml: &str, key: &str) -> Option<u64> {
     after[..e].trim().parse::<u64>().ok()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn plist_bool(xml: &str, key: &str) -> Option<bool> {
     let needle = format!("<key>{key}</key>");
     let idx = xml.find(&needle)?;
