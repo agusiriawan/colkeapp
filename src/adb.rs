@@ -11,9 +11,47 @@ use crate::presets::{
 };
 use chrono::Local;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Discovered Android Wireless Debugging endpoint reported by `adb mdns services`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdnsAdbService {
+    pub name: String,
+    pub service_type: String,
+    pub addr: String,
+    pub is_pairing: bool,
+}
+
+/// Options for sideloading `.apk`, `.apks`, or `.xapk` packages via ADB.
+#[derive(Debug, Clone, Copy)]
+pub struct ApkInstallOptions {
+    pub replace: bool,
+    pub grant_permissions: bool,
+    pub allow_downgrade: bool,
+}
+
+impl Default for ApkInstallOptions {
+    fn default() -> Self {
+        Self {
+            replace: true,
+            grant_permissions: true,
+            allow_downgrade: false,
+        }
+    }
+}
+
+/// Per-file outcome of a batch APK sideload installation.
+#[derive(Debug, Clone)]
+pub struct ApkInstallItemResult {
+    pub file_name: String,
+    pub source_path: String,
+    pub success: bool,
+    pub detail: String,
+    pub split_count: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct AdbClient {
@@ -96,7 +134,9 @@ impl AdbClient {
 
     /// Android 11+ Wireless Debugging pairing (`adb pair IP:PORT CODE`).
     pub fn pair_wireless(&self, host_port: &str, pairing_code: &str) -> Result<String, String> {
-        let out = self.run(&["pair", host_port.trim(), pairing_code.trim()])?;
+        let addr = validate_wireless_endpoint(host_port, false)?;
+        let code = validate_pairing_code(pairing_code)?;
+        let out = self.run(&["pair", &addr, &code])?;
         if out.to_lowercase().contains("successfully paired") {
             Ok(out.trim().to_string())
         } else {
@@ -105,14 +145,253 @@ impl AdbClient {
     }
 
     /// Connect to Wireless ADB (`adb connect IP:PORT`).
+    /// Accepts bare LAN IPs (e.g. `192.168.43.88` on Car Head Units / STBs) and defaults to `:5555`.
     pub fn connect_wireless(&self, host_port: &str) -> Result<String, String> {
-        let out = self.run(&["connect", host_port.trim()])?;
+        let addr = validate_wireless_endpoint(host_port, true)?;
+        let out = self.run(&["connect", &addr])?;
         let low = out.to_lowercase();
         if low.contains("connected to") || low.contains("already connected") {
             Ok(out.trim().to_string())
         } else {
             Err(out.trim().to_string())
         }
+    }
+
+    /// Discovers nearby Android 11–16 Wireless Debugging devices via `adb mdns services`.
+    pub fn discover_mdns_services(&self) -> Result<Vec<MdnsAdbService>, String> {
+        let out = self.run(&["mdns", "services"])?;
+        Ok(parse_mdns_services(&out))
+    }
+
+    /// Installs a standalone `.apk` or a split-APK bundle (`.apks` / `.xapk` / `.zip`) onto the device.
+    pub fn install_apk_or_bundle(
+        &self,
+        serial: &str,
+        path: &Path,
+        opts: ApkInstallOptions,
+        dry_run: bool,
+    ) -> ApkInstallItemResult {
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("package.apk")
+            .to_string();
+        let source_path = path.to_string_lossy().to_string();
+
+        if !path.is_file() {
+            return ApkInstallItemResult {
+                file_name,
+                source_path,
+                success: false,
+                detail: "File APK tidak ditemukan di disk.".into(),
+                split_count: 0,
+            };
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        if ext == "apk" {
+            if dry_run {
+                return ApkInstallItemResult {
+                    file_name,
+                    source_path,
+                    success: true,
+                    detail: "[DRY RUN] adb install -r -g siap dijalankan.".into(),
+                    split_count: 1,
+                };
+            }
+            let mut args: Vec<String> = vec!["-s".into(), serial.into(), "install".into()];
+            if opts.replace {
+                args.push("-r".into());
+            }
+            if opts.grant_permissions {
+                args.push("-g".into());
+            }
+            if opts.allow_downgrade {
+                args.push("-d".into());
+            }
+            args.push(source_path.clone());
+            let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            return match self.run(&refs) {
+                Ok(out) => {
+                    let ok = out.to_lowercase().contains("success");
+                    ApkInstallItemResult {
+                        file_name,
+                        source_path,
+                        success: ok,
+                        detail: if out.trim().is_empty() {
+                            "Success".into()
+                        } else {
+                            out.trim().to_string()
+                        },
+                        split_count: 1,
+                    }
+                }
+                Err(e) => ApkInstallItemResult {
+                    file_name,
+                    source_path,
+                    success: false,
+                    detail: e,
+                    split_count: 1,
+                },
+            };
+        }
+
+        if matches!(ext.as_str(), "apks" | "xapk" | "zip") {
+            let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f").to_string();
+            let temp_dir = std::env::temp_dir().join(format!("colkeapp_sideload_{stamp}"));
+            let extracted = match extract_apks_from_bundle(path, &temp_dir) {
+                Ok(list) => list,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    return ApkInstallItemResult {
+                        file_name,
+                        source_path,
+                        success: false,
+                        detail: e,
+                        split_count: 0,
+                    };
+                }
+            };
+            let split_count = extracted.len();
+            if dry_run {
+                let _ = fs::remove_dir_all(&temp_dir);
+                return ApkInstallItemResult {
+                    file_name,
+                    source_path,
+                    success: true,
+                    detail: format!(
+                        "[DRY RUN] adb install-multiple ({split_count} split APK ditemukan di dalam paket)."
+                    ),
+                    split_count,
+                };
+            }
+            let mut args: Vec<String> = vec!["-s".into(), serial.into()];
+            if split_count == 1 {
+                args.push("install".into());
+            } else {
+                args.push("install-multiple".into());
+            }
+            if opts.replace {
+                args.push("-r".into());
+            }
+            if opts.grant_permissions {
+                args.push("-g".into());
+            }
+            if opts.allow_downgrade {
+                args.push("-d".into());
+            }
+            for p in &extracted {
+                args.push(p.to_string_lossy().to_string());
+            }
+            let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            let res = self.run(&refs);
+            let _ = fs::remove_dir_all(&temp_dir);
+            return match res {
+                Ok(out) => {
+                    let ok = out.to_lowercase().contains("success");
+                    ApkInstallItemResult {
+                        file_name,
+                        source_path,
+                        success: ok,
+                        detail: if out.trim().is_empty() {
+                            format!("Success ({split_count} split APK)")
+                        } else {
+                            out.trim().to_string()
+                        },
+                        split_count,
+                    }
+                }
+                Err(e) => ApkInstallItemResult {
+                    file_name,
+                    source_path,
+                    success: false,
+                    detail: e,
+                    split_count,
+                },
+            };
+        }
+
+        ApkInstallItemResult {
+            file_name,
+            source_path,
+            success: false,
+            detail: format!("Ekstensi .{ext} tidak didukung — pilih file .apk, .apks, atau .xapk."),
+            split_count: 0,
+        }
+    }
+
+    /// Extracts all base + split APK files of an installed package to a user-accessible folder.
+    pub fn extract_package_apks_to_downloads(
+        &self,
+        serial: &str,
+        device_label: &str,
+        package_name: &str,
+    ) -> Result<(PathBuf, usize, u64), String> {
+        let path_out = self
+            .shell(serial, &["pm", "path", "--user", "0", package_name])
+            .ok()
+            .filter(|out| !pm_output_has_shell_exception(out) && out.contains("package:"))
+            .map(Ok)
+            .unwrap_or_else(|| self.shell(serial, &["pm", "path", package_name]))?;
+        let remote_paths: Vec<String> = path_out
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix("package:")
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if remote_paths.is_empty() {
+            return Err(format!("Path APK untuk {package_name} tidak ditemukan."));
+        }
+
+        let safe_dev: String = device_label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let folder_dev = if safe_dev.is_empty() {
+            "android_device".to_string()
+        } else {
+            safe_dev
+        };
+        let root = dirs::download_dir()
+            .unwrap_or_else(apk_backups_dir)
+            .join("ColkeApp-Extracted-APKs")
+            .join(folder_dev)
+            .join(package_name);
+        fs::create_dir_all(&root).map_err(|e| format!("Gagal membuat folder ekstrak APK: {e}"))?;
+
+        let mut total_bytes = 0u64;
+        for (idx, remote) in remote_paths.iter().enumerate() {
+            let filename = Path::new(remote)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("split_{idx}.apk"));
+            let local_dest = root.join(filename);
+            let local_str = local_dest.to_string_lossy().to_string();
+            self.run(&["-s", serial, "pull", remote, &local_str])?;
+            if let Ok(meta) = fs::metadata(&local_dest) {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+
+        Ok((root, remote_paths.len(), total_bytes))
     }
 
     /// Pulls all APK files (base + split APKs) of a package to local backup directory.
@@ -1449,6 +1728,25 @@ impl AdbClient {
                 },
                 is_system: rec.is_system,
                 restored: lifted,
+                backup_apk_dir: rec.backup_apk_dir.clone(),
+                size_bytes: rec.size_bytes,
+            };
+        }
+
+        // If an uninstall was previously rejected by OEM/Device Admin (e.g. PayJoy / Knox),
+        // the package is still installed for User 0 — treat restore as already intact instead of failing.
+        if !dry_run
+            && rec.action == DebloatAction::UninstallUser0
+            && self.is_package_installed_u0(serial, &rec.package_name)
+        {
+            return ActionResultRecord {
+                package_name: rec.package_name.clone(),
+                label: rec.label.clone(),
+                action: DebloatAction::RestoreExisting,
+                success: true,
+                raw_output: "Paket sudah terpasang & aktif di perangkat (User 0)".to_string(),
+                is_system: rec.is_system,
+                restored: true,
                 backup_apk_dir: rec.backup_apk_dir.clone(),
                 size_bytes: rec.size_bytes,
             };
@@ -3032,9 +3330,42 @@ pub enum MdmPolicyStatus {
     SecondaryProfileOnly(Vec<String>),
 }
 
+fn is_empty_policy_marker(val: &str) -> bool {
+    let low = val.trim().to_lowercase();
+    low.is_empty()
+        || matches!(
+            low.as_str(),
+            "null" | "none" | "(none)" | "<none>" | "{}" | "n/a" | "not set" | "(not set)" | "0"
+        )
+}
+
+fn next_indented_admin_component(lines: &[&str], idx: usize) -> Option<String> {
+    for next_line in lines.iter().skip(idx + 1).take(4) {
+        let indented = next_line.starts_with(' ') || next_line.starts_with('\t');
+        if !indented {
+            break;
+        }
+        let next_trim = next_line.trim();
+        if next_trim.is_empty() {
+            continue;
+        }
+        if let Some(after) = next_trim.strip_prefix("admin=") {
+            if !is_empty_policy_marker(after) {
+                return Some(after.trim().to_string());
+            }
+            return None;
+        }
+        if next_trim.contains("ComponentInfo{") {
+            return Some(next_trim.to_string());
+        }
+    }
+    None
+}
+
 /// Parses `dumpsys device_policy` output and distinguishes real User-0
 /// Device/Profile Owners from secondary profile owners such as Samsung Secure
-/// Folder (User 150) or Work Profiles (User 10+) which do NOT block User-0 debloat.
+/// Folder (User 150), Xiaomi Dual Apps / XSpace (User 999), Work Profiles (User 10+),
+/// or empty/null Android 14–16 `Profile Owner (User 0): null` placeholders.
 pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
     let lines: Vec<&str> = dumpsys_output.lines().collect();
     let mut secondary_profiles: Vec<String> = Vec::new();
@@ -3045,23 +3376,13 @@ pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
         // Check active Device Owner (applies device-wide including User 0).
         if let Some(after) = trimmed.strip_prefix("Device Owner:") {
             let val = after.trim();
-            let is_empty_marker = val.eq_ignore_ascii_case("null")
-                || val.eq_ignore_ascii_case("(none)")
-                || val.eq_ignore_ascii_case("none");
-            if !val.is_empty() && !is_empty_marker {
-                return MdmPolicyStatus::BlockingUser0("Device Owner".into());
+            if !is_empty_policy_marker(val) {
+                return MdmPolicyStatus::BlockingUser0(format!("Device Owner ({val})"));
             }
-            if val.is_empty() {
-                // Android prints `Device Owner:` followed by indented `admin=ComponentInfo{...}`
-                if let Some(next_line) = lines.get(idx + 1) {
-                    let next_trim = next_line.trim();
-                    let indented = next_line.starts_with(' ') || next_line.starts_with('\t');
-                    if indented
-                        && (next_trim.starts_with("admin=") || next_trim.contains("ComponentInfo{"))
-                    {
-                        return MdmPolicyStatus::BlockingUser0("Device Owner".into());
-                    }
-                }
+            if val.is_empty()
+                && let Some(admin) = next_indented_admin_component(&lines, idx)
+            {
+                return MdmPolicyStatus::BlockingUser0(format!("Device Owner ({admin})"));
             }
         }
 
@@ -3070,24 +3391,53 @@ pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
             && let Some(end_paren) = rest.find(')')
         {
             let inside = rest[..end_paren].trim();
+            let after_colon = rest[end_paren + 1..]
+                .trim()
+                .strip_prefix(':')
+                .unwrap_or("")
+                .trim();
+
+            // Verify there is an ACTUAL assigned admin (Android 14/15/16 HyperOS/ColorOS
+            // often prints `Profile Owner (User 0): null` or an empty header with no `admin=`).
+            let active_admin = if !is_empty_policy_marker(after_colon) {
+                Some(after_colon.to_string())
+            } else if after_colon.is_empty() {
+                next_indented_admin_component(&lines, idx)
+            } else {
+                None
+            };
+
+            let Some(admin_desc) = active_admin else {
+                continue;
+            };
+
             let user_id = inside
                 .split_whitespace()
                 .last()
                 .and_then(|s| s.parse::<u32>().ok());
             match user_id {
                 Some(0) => {
-                    return MdmPolicyStatus::BlockingUser0("Profile Owner (User 0)".into());
+                    return MdmPolicyStatus::BlockingUser0(format!(
+                        "Profile Owner (User 0: {admin_desc})"
+                    ));
                 }
                 Some(uid) => {
-                    let lookahead = lines
-                        .get(idx..std::cmp::min(idx + 4, lines.len()))
-                        .map(|s| s.join(" ").to_lowercase())
-                        .unwrap_or_default();
+                    let lookahead = format!(
+                        "{} {}",
+                        admin_desc,
+                        lines
+                            .get(idx..std::cmp::min(idx + 4, lines.len()))
+                            .map(|s| s.join(" "))
+                            .unwrap_or_default()
+                    )
+                    .to_lowercase();
                     let label = if uid == 150
                         || lookahead.contains("securefolder")
                         || lookahead.contains("knox")
                     {
                         format!("User {uid} / Samsung Secure Folder")
+                    } else if uid == 999 || lookahead.contains("xspace") {
+                        format!("User {uid} / Dual Apps (XSpace)")
                     } else {
                         format!("User {uid} / Work Profile")
                     };
@@ -3096,7 +3446,9 @@ pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
                     }
                 }
                 None => {
-                    return MdmPolicyStatus::BlockingUser0(format!("Profile Owner ({inside})"));
+                    return MdmPolicyStatus::BlockingUser0(format!(
+                        "Profile Owner ({inside}: {admin_desc})"
+                    ));
                 }
             }
         }
@@ -3106,6 +3458,210 @@ pub fn detect_mdm_policy(dumpsys_output: &str) -> MdmPolicyStatus {
         MdmPolicyStatus::SecondaryProfileOnly(secondary_profiles)
     } else {
         MdmPolicyStatus::None
+    }
+}
+
+/// Validates and normalizes an IP:Port Wireless ADB address before invoking `adb pair`/`connect`.
+/// Catches common user mistakes such as pasting the 6-digit Pairing Code into the Port field.
+pub fn validate_wireless_endpoint(input: &str, allow_default_5555: bool) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Alamat IP:Port belum diisi.".into());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(
+            "Alamat IP:Port tidak boleh mengandung spasi (contoh: 192.168.1.25:37891).".into(),
+        );
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':') {
+        let host = host.trim();
+        let port_str = port_str.trim();
+        if host.is_empty() {
+            return Err("Alamat IP/host sebelum ':' kosong.".into());
+        }
+        if port_str.is_empty() {
+            return Err("Nomor port setelah ':' belum diisi.".into());
+        }
+        match port_str.parse::<u32>() {
+            Ok(p) if (1..=65535).contains(&p) => Ok(format!("{host}:{p}")),
+            Ok(p) if port_str.len() == 6 => Err(format!(
+                "Port '{p}' tidak valid (maks 65535) — jangan tertukar dengan 6 digit Pairing Code! Masukkan port dari layar HP."
+            )),
+            Ok(p) => Err(format!("Port '{p}' di luar rentang valid (1–65535).")),
+            Err(_) => Err(format!(
+                "Port '{port_str}' harus berupa angka (contoh: 192.168.1.25:41283)."
+            )),
+        }
+    } else if allow_default_5555 {
+        Ok(format!("{trimmed}:5555"))
+    } else {
+        Err("Format wajib IP:Port (contoh: 192.168.1.25:37421).".into())
+    }
+}
+
+/// Validates Android 11–16 6-digit Wireless Debugging pairing codes.
+pub fn validate_pairing_code(code: &str) -> Result<String, String> {
+    let digits: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()) {
+        Ok(digits)
+    } else {
+        Err(
+            "Kode pairing harus tepat 6 digit angka dari menu 'Pair device with pairing code'."
+                .into(),
+        )
+    }
+}
+
+/// Parses `adb mdns services` stdout into structured nearby Wireless Debugging targets.
+pub fn parse_mdns_services(output: &str) -> Vec<MdnsAdbService> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, bool)> = HashSet::new();
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.to_lowercase().starts_with("list of discovered")
+            || line.to_lowercase().starts_with("mdns")
+        {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[0].to_string();
+        let service_type = parts[1].to_string();
+        let addr = parts[2].to_string();
+        if !addr.contains(':') {
+            continue;
+        }
+        let low_type = service_type.to_lowercase();
+        if !low_type.contains("_adb") {
+            continue;
+        }
+        let is_pairing = low_type.contains("pairing");
+        if seen.insert((addr.clone(), is_pairing)) {
+            out.push(MdnsAdbService {
+                name,
+                service_type,
+                addr,
+                is_pairing,
+            });
+        }
+    }
+    // Sort connect endpoints before pairing endpoints for fastest 1-click flow.
+    out.sort_by_key(|s| (s.is_pairing, s.addr.clone()));
+    out
+}
+
+/// Extracts all `.apk` entries inside an `.apks`, `.xapk`, or `.zip` archive into `dest_dir`.
+pub fn extract_apks_from_bundle(
+    bundle_path: &Path,
+    dest_dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let file =
+        File::open(bundle_path).map_err(|e| format!("Gagal membuka file bundle APK: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("File bukan arsip ZIP/.apks/.xapk yang valid: {e}"))?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Gagal menyiapkan direktori sementara: {e}"))?;
+
+    let mut extracted = Vec::new();
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("Gagal membaca isi arsip APK: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let inner_name = entry.name().to_string();
+        if !inner_name.to_lowercase().ends_with(".apk") {
+            continue;
+        }
+        let safe_base = Path::new(&inner_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("split.apk");
+        let dest = dest_dir.join(format!("{idx:02}_{safe_base}"));
+        let mut out_file =
+            File::create(&dest).map_err(|e| format!("Gagal mengekstrak {safe_base}: {e}"))?;
+        io::copy(&mut entry, &mut out_file)
+            .map_err(|e| format!("Gagal menyalin {safe_base}: {e}"))?;
+        extracted.push(dest);
+    }
+    if extracted.is_empty() {
+        return Err("Tidak ditemukan file .apk di dalam paket .apks/.xapk ini.".into());
+    }
+    Ok(extracted)
+}
+
+/// Native cross-platform multi-file picker for `.apk` / `.apks` / `.xapk` sideloading.
+pub fn pick_local_apk_files() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"set picked to choose file with prompt "Pilih file APK / APKS / XAPK untuk di-install ke perangkat Android" of type {"apk", "apks", "xapk", "zip"} with multiple selections allowed
+set outText to ""
+repeat with f in picked
+    set outText to outText & (POSIX path of f) & linefeed
+end repeat
+return outText"#;
+        let Ok(out) = Command::new("osascript").args(["-e", script]).output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Pilih File APK / APKS / XAPK",
+                "--file-filter=Android Packages (*.apk *.apks *.xapk)|*.apk *.apks *.xapk",
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let ps = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.OpenFileDialog; $f.Multiselect=$true; $f.Filter='Android Packages (*.apk;*.apks;*.xapk)|*.apk;*.apks;*.xapk|All Files (*.*)|*.*'; if($f.ShowDialog() -eq 'OK'){ $f.FileNames -join \"`n\" }";
+        let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", ps])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect()
     }
 }
 
@@ -3190,6 +3746,8 @@ pub fn should_fallback_to_disable(output: &str) -> bool {
         || lower.contains("uninstall_failed_internal_error")
         || lower.contains("delete_failed_user_restricted")
         || lower.contains("delete_failed_device_policy_manager")
+        || lower.contains("delete_failed_owner_blocked")
+        || lower.contains("device owner")
         || lower.contains("package is non-disable")
         || lower.contains("package is protected")
         || lower.contains("non-disableable")
@@ -3613,5 +4171,59 @@ Current Device Policy Manager state:
             parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600\n"),
             Some((720, 1600))
         );
+    }
+
+    #[test]
+    fn mdm_parser_ignores_null_profile_owner_on_hyperos_and_coloros() {
+        let hyperos2 = "\
+Current Device Policy Manager state:
+  Device Owner: null
+  Profile Owner (User 0): null
+  Profile Owner (User 999):
+    admin=ComponentInfo{com.miui.securitycore/com.miui.xspace.XSpaceAdmin}
+";
+        assert!(matches!(
+            detect_mdm_policy(hyperos2),
+            MdmPolicyStatus::SecondaryProfileOnly(_)
+        ));
+
+        let coloros17 = "\
+  Device Owner: <none>
+  Profile Owner (User 0):
+  Enabled Device Admins (User 0, provisioningState: 3):
+";
+        assert_eq!(detect_mdm_policy(coloros17), MdmPolicyStatus::None);
+
+        let real_do = "\
+  Device Owner:
+    admin=ComponentInfo{com.payjoy.access/com.payjoy.access.DeviceAdmin}
+";
+        assert!(matches!(
+            detect_mdm_policy(real_do),
+            MdmPolicyStatus::BlockingUser0(_)
+        ));
+    }
+
+    #[test]
+    fn wireless_validation_catches_six_digit_code_in_port_and_parses_mdns() {
+        assert!(validate_wireless_endpoint("192.168.1.10:444475", false).is_err());
+        assert_eq!(
+            validate_wireless_endpoint("192.168.43.88", true).unwrap(),
+            "192.168.43.88:5555"
+        );
+        assert_eq!(validate_pairing_code("123 456").unwrap(), "123456");
+        assert!(validate_pairing_code("1234").is_err());
+
+        let mdns = "\
+List of discovered mdns services
+adb-597DYL7X5DYDTGNZ-aBcDeF\t_adb-tls-connect._tcp.\t192.168.1.25:41283
+studio-99123\t_adb-tls-pairing._tcp.\t192.168.1.25:37421
+";
+        let svcs = parse_mdns_services(mdns);
+        assert_eq!(svcs.len(), 2);
+        assert!(!svcs[0].is_pairing);
+        assert_eq!(svcs[0].addr, "192.168.1.25:41283");
+        assert!(svcs[1].is_pairing);
+        assert_eq!(svcs[1].addr, "192.168.1.25:37421");
     }
 }

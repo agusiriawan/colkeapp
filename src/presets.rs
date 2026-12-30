@@ -150,6 +150,55 @@ const KNOWN_DB: &[RawMeta] = &[
         desc: "Launcher utama Samsung One UI. DILARANG dihapus.",
     },
     RawMeta {
+        pkg: "com.samsung.android.fmm",
+        label: "Samsung Find My Mobile",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan keamanan Find My Mobile Samsung — terkunci level OS/Device Admin.",
+    },
+    RawMeta {
+        pkg: "com.sec.enterprise.knox.cloudmdm.smdms",
+        label: "Samsung Knox Cloud MDM",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Modul keamanan Knox Enterprise Samsung — terkunci level OS (tidak bisa di-uninstall via ADB).",
+    },
+    RawMeta {
+        pkg: "com.samsung.android.kgclient",
+        label: "Samsung Knox Guard",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Proteksi Knox Guard Samsung — terkunci level sistem/pembiayaan.",
+    },
+    RawMeta {
+        pkg: "com.payjoy.access",
+        label: "PayJoy Financing Device Admin",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Terkunci Device Owner / Pembiayaan — Android menolak keras penghapusan via ADB.",
+    },
+    RawMeta {
+        pkg: "com.google.android.tvlauncher",
+        label: "Android TV Home Launcher",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Launcher utama Android TV / STB. DILARANG dihapus tanpa launcher pengganti.",
+    },
+    RawMeta {
+        pkg: "com.google.android.apps.tv.launcherx",
+        label: "Google TV Home Launcher",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Launcher utama Google TV / STB. DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.android.tv.settings",
+        label: "Android TV Settings",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Pengaturan sistem Android TV / STB (Wi-Fi, HDMI, Bluetooth, ADB). DILARANG dihapus.",
+    },
+    RawMeta {
         pkg: "com.android.launcher",
         label: "System Launcher",
         cat: PackageCategory::SystemCore,
@@ -1085,6 +1134,44 @@ fn lookup_car_hu_critical_guard(package_name: &str) -> Option<KnownPackageMeta> 
         });
     }
 
+    // 3. Device Admin / Financing Lock / OEM Knox Security Guard (prevents PM_UNINSTALL_FAILED / PM_RESTORE_FAILED)
+    let admin_prefixes = [
+        "com.payjoy.",
+        "com.sec.enterprise.knox.",
+        "com.samsung.klmsagent",
+        "com.samsung.android.kgclient",
+        "com.trustonic.",
+        "com.google.android.apps.work.clouddpc",
+    ];
+    if admin_prefixes.iter().any(|p| low.starts_with(p)) {
+        return Some(KnownPackageMeta {
+            package_name: package_name.to_string(),
+            label: "Device Admin / OEM Security Lock (Protected)".into(),
+            category: PackageCategory::SystemCore,
+            safety: SafetyTier::Critical,
+            description: "Terkunci Device Admin / Pembiayaan / Keamanan OEM — diblokir agar tidak gagal uninstall atau memicu kunci perangkat.".into(),
+            from_uad: false,
+        });
+    }
+
+    // 4. Android TV / Amlogic STB Core Hardware Bridge (HDMI, CEC, Display, Remote)
+    let stb_hw_prefixes = [
+        "com.droidlogic.",
+        "com.amlogic.",
+        "com.google.android.tungsten.",
+        "com.android.tv.settings",
+    ];
+    if stb_hw_prefixes.iter().any(|p| low.starts_with(p)) {
+        return Some(KnownPackageMeta {
+            package_name: package_name.to_string(),
+            label: "STB / Android TV Hardware Core (Protected)".into(),
+            category: PackageCategory::SystemCore,
+            safety: SafetyTier::Critical,
+            description: "Perisai STB / Android TV: melindungi output HDMI, HDMI-CEC, pengaturan display & remote control.".into(),
+            from_uad: false,
+        });
+    }
+
     None
 }
 
@@ -1177,6 +1264,7 @@ pub fn detect_auto_game_or_bloat(
             return Some("Game package pattern detected".to_string());
         }
     }
+
     None
 }
 
@@ -1277,7 +1365,6 @@ pub fn builtin_presets() -> Vec<Preset> {
                 "com.android.dreams.basic".into(),
                 "com.android.dreams.phototable".into(),
                 "com.android.bookmarkprovider".into(),
-                "com.android.providers.partnerbookmarks".into(),
             ],
             include_auto_detected_games: false,
             is_custom: false,
@@ -1286,7 +1373,7 @@ pub fn builtin_presets() -> Vec<Preset> {
             id: "universal_games_partner".into(),
             name: "Universal Games & Partner Bloat".into(),
             subtitle: "Multi-Brand — Auto-detect games + Meta/Amazon/AppCloud".into(),
-            description: "Works on any Android brand: removes detected games plus Meta background installers, Amazon bloat, IronSource/Aura AppCloud, and partner bookmarks.".into(),
+            description: "Works on any Android brand: removes detected games plus Meta background installers, Amazon bloat, and IronSource/Aura AppCloud.".into(),
             target_brands: vec!["all".into()],
             packages: vec![
                 "com.amazon.appmanager".into(),
@@ -1298,7 +1385,6 @@ pub fn builtin_presets() -> Vec<Preset> {
                 "com.aura.oobe.samsung".into(),
                 "com.aura.oobe.samsung.gl".into(),
                 "com.dti.folderlauncher".into(),
-                "com.android.providers.partnerbookmarks".into(),
             ],
             include_auto_detected_games: true,
             is_custom: false,
@@ -1409,6 +1495,62 @@ pub fn builtin_presets() -> Vec<Preset> {
                 "com.android.printspooler".into(),
                 "com.android.dreams.basic".into(),
                 "com.android.dreams.phototable".into(),
+            ],
+            include_auto_detected_games: true,
+            is_custom: false,
+        },
+        Preset {
+            id: "stb_android_tv_safe".into(),
+            name: "Android TV / STB Safe Clean (HG680-P / B860H / Mi Box)".into(),
+            subtitle: "STB & TV Box — Hapus Bloat Operator, Screensaver & Stub Promo".into(),
+            description: "Membersihkan bloatware bawaan STB Android TV (promo operator, Google Play Games/Movies/Books stub, Amazon/Netflix preinstall, screensaver berat & feedback) tanpa menyentuh TV Launcher, HDMI/Droidlogic, Settings, Wi-Fi/LAN, atau Play Store.".into(),
+            target_brands: vec!["stb".into(), "all".into()],
+            packages: vec![
+                "com.google.android.videos".into(),
+                "com.google.android.play.games".into(),
+                "com.google.android.apps.books".into(),
+                "com.google.android.apps.magazines".into(),
+                "com.google.android.music".into(),
+                "com.google.android.apps.youtube.music".into(),
+                "com.google.android.feedback".into(),
+                "com.google.android.marvin.talkback".into(),
+                "com.android.dreams.basic".into(),
+                "com.android.dreams.phototable".into(),
+                "com.android.egg".into(),
+                "com.android.printspooler".into(),
+                "com.android.bips".into(),
+                "com.android.wallpaper.livepicker".into(),
+                "com.amazon.appmanager".into(),
+                "com.netflix.partner.activation".into(),
+                "com.facebook.services".into(),
+                "com.facebook.appmanager".into(),
+                "com.facebook.system".into(),
+                "com.telkom.useetv".into(),
+                "com.indihome.useetv".into(),
+                "com.useetv.launcher.promo".into(),
+            ],
+            include_auto_detected_games: true,
+            is_custom: false,
+        },
+        Preset {
+            id: "stb_android_tv_ram_saver".into(),
+            name: "Android TV / STB — Ultra-Light RAM Saver (1–2 GB RAM)".into(),
+            subtitle: "STB RAM Kecil — Kurangi Layanan Background untuk Streaming Lancar".into(),
+            description: "Preset hemat RAM khusus STB Android TV 1–2 GB RAM (HG680-P, B860H, X96 Mini, Mi Box) agar navigasi menu & streaming 1080p jauh lebih responsif tanpa perlu flash Linux.".into(),
+            target_brands: vec!["stb".into()],
+            packages: vec![
+                "com.google.android.apps.wellbeing".into(),
+                "com.google.android.apps.docs".into(),
+                "com.google.android.apps.photos".into(),
+                "com.google.android.calendar".into(),
+                "com.google.android.keep".into(),
+                "com.google.android.videos".into(),
+                "com.google.android.play.games".into(),
+                "com.google.android.feedback".into(),
+                "com.android.printspooler".into(),
+                "com.android.dreams.basic".into(),
+                "com.android.dreams.phototable".into(),
+                "com.android.wallpaper.livepicker".into(),
             ],
             include_auto_detected_games: true,
             is_custom: false,
@@ -1637,6 +1779,31 @@ mod tests {
         assert_eq!(
             lookup_package_meta("com.autonavi.amapauto").unwrap().safety,
             SafetyTier::Safe
+        );
+    }
+
+    #[test]
+    fn device_admin_knox_payjoy_and_stb_core_are_hard_protected() {
+        for critical_pkg in [
+            "com.payjoy.access",
+            "com.samsung.android.fmm",
+            "com.sec.enterprise.knox.cloudmdm.smdms",
+            "com.samsung.android.kgclient",
+            "com.google.android.tvlauncher",
+            "com.android.tv.settings",
+            "com.droidlogic.overlay",
+        ] {
+            let meta = lookup_package_meta(critical_pkg)
+                .unwrap_or_else(|| panic!("expected critical guard for {critical_pkg}"));
+            assert!(
+                meta.safety.is_blocked(),
+                "{critical_pkg} must be Critical-blocked"
+            );
+        }
+        assert!(
+            builtin_presets()
+                .iter()
+                .any(|p| p.id == "stb_android_tv_safe")
         );
     }
 }

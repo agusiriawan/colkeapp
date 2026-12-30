@@ -163,10 +163,14 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         let s1 = DeckCardSpec {
             icon: ToolIconKind::Boxes,
             title: tr(lang, "Semua Paket", "All Packages"),
-            subtitle: &format!("{sys_n} {} • {user_n} User", tr(lang, "Sistem", "System")),
+            subtitle: &format!(
+                "{sys_n} {} • {user_n} {}",
+                tr(lang, "Sistem", "System"),
+                tr(lang, "Pengguna", "User")
+            ),
             accent: c.accent,
             icon_bg: c.blue_bg,
-            pill_text: format!("{active_n} AKTIF"),
+            pill_text: format!("{active_n} {}", tr(lang, "AKTIF", "ACTIVE")),
             pill_fg: c.accent,
             pill_bg: c.blue_bg,
             metric_left: if active_bytes > 0 {
@@ -226,13 +230,13 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ),
             accent: c.green,
             icon_bg: c.green_bg,
-            pill_text: format!("{safe_n} AMAN"),
+            pill_text: format!("{safe_n} {}", tr(lang, "AMAN", "SAFE")),
             pill_fg: c.green,
             pill_bg: c.green_bg,
             metric_left: if safe_bytes > 0 {
                 format!("~{}", format_bytes(safe_bytes))
             } else {
-                format!("{safe_n} paket")
+                format!("{safe_n} {}", tr(lang, "paket", "pkgs"))
             },
             metric_right: tr(lang, "Anti-bootloop", "Bootloop-safe").into(),
             progress: Some(if active_n > 0 {
@@ -259,7 +263,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             },
             accent: sel_accent,
             icon_bg: sel_bg,
-            pill_text: format!("{sel_n} DIPILIH"),
+            pill_text: format!("{sel_n} {}", tr(lang, "DIPILIH", "SELECTED")),
             pill_fg: sel_accent,
             pill_bg: sel_bg,
             metric_left: if sel_bytes > 0 {

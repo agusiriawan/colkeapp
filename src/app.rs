@@ -1,4 +1,7 @@
-use crate::adb::{AdbClient, open_file_default, reveal_in_file_manager};
+use crate::adb::{
+    AdbClient, ApkInstallItemResult, ApkInstallOptions, MdnsAdbService, open_file_default,
+    reveal_in_file_manager, validate_pairing_code, validate_wireless_endpoint,
+};
 use crate::experimental::{self, CustomRomReport, ExperimentalDeviceProfile};
 use crate::history::{
     export_full_backup_zip, import_full_backup_zip, load_history, load_settings,
@@ -395,6 +398,45 @@ pub enum ToolsSubTab {
     Memory,
     Media,
     Junk,
+    ApkManager,
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartCleanConfig {
+    pub run_debloat: bool,
+    pub run_trim_cache: bool,
+    pub run_ram_boost: bool,
+    pub run_anim_boost: bool,
+    pub run_private_dns: bool,
+}
+
+impl Default for SmartCleanConfig {
+    fn default() -> Self {
+        Self {
+            run_debloat: true,
+            run_trim_cache: true,
+            run_ram_boost: true,
+            run_anim_boost: true,
+            run_private_dns: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartCleanReport {
+    pub serial: String,
+    pub device_title: String,
+    pub preset_name: String,
+    pub dry_run: bool,
+    pub duration_ms: u128,
+    pub debloat_results: Vec<ActionResultRecord>,
+    pub cache_freed_bytes: u64,
+    pub ram_freed_kb: u64,
+    pub ram_before_pct: u8,
+    pub ram_after_pct: u8,
+    pub anim_applied: bool,
+    pub dns_applied: bool,
+    pub step_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -461,6 +503,23 @@ pub enum PackageFilter {
     ThirdParty,
     DebloatedOrDisabled,
     Selected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpGuideTrack {
+    PhoneTablet,
+    StbFlashing,
+    CarHeadUnit,
+}
+
+impl HelpGuideTrack {
+    pub fn from_form_factor(ff: DeviceFormFactor) -> Self {
+        match ff {
+            DeviceFormFactor::Phone | DeviceFormFactor::Tablet => Self::PhoneTablet,
+            DeviceFormFactor::Stb => Self::StbFlashing,
+            DeviceFormFactor::CarHeadUnit => Self::CarHeadUnit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,6 +636,14 @@ enum WorkerEvent {
     },
     UpdateDownloadDone(Result<PathBuf, String>),
     WirelessResult(Result<String, String>),
+    MdnsServicesDone(Result<Vec<MdnsAdbService>, String>),
+    ApkInstallDone(Vec<ApkInstallItemResult>),
+    ApkExtractDone {
+        package_name: String,
+        res: Result<(PathBuf, usize, u64), String>,
+    },
+    SmartCleanStep(String),
+    SmartCleanDone(Box<SmartCleanReport>),
     ActionFinished {
         serial: String,
         preset_name: Option<String>,
@@ -667,8 +734,26 @@ pub struct ColkeApp {
     pub wireless_connect_addr: String,
     pub wireless_pair_addr: String,
     pub wireless_pair_code: String,
+    pub mdns_services: Vec<MdnsAdbService>,
+    pub mdns_scanning: bool,
+    pub mdns_auto_scanned: bool,
+    pub mdns_last_note: Option<String>,
     pub show_usb_guide_modal: bool,
     pub usb_guide_brand: UsbGuideBrand,
+    pub help_guide_track: HelpGuideTrack,
+
+    // APK Sideload Installer & App Extractor state
+    pub apk_queue: Vec<PathBuf>,
+    pub apk_install_opts: ApkInstallOptions,
+    pub apk_install_results: Vec<ApkInstallItemResult>,
+    pub apk_extract_search: String,
+    pub apk_extract_include_system: bool,
+    pub apk_last_extract_dir: Option<PathBuf>,
+
+    // 1-Click Smart Clean & Boost state
+    pub show_smart_clean_modal: bool,
+    pub smart_clean_cfg: SmartCleanConfig,
+    pub smart_clean_last_report: Option<SmartCleanReport>,
 
     // Presets & Packages UI state
     pub preset_filter: PresetFilterMode,
@@ -846,8 +931,22 @@ impl ColkeApp {
             wireless_connect_addr: String::new(),
             wireless_pair_addr: String::new(),
             wireless_pair_code: String::new(),
+            mdns_services: Vec::new(),
+            mdns_scanning: false,
+            mdns_auto_scanned: false,
+            mdns_last_note: None,
             show_usb_guide_modal: false,
             usb_guide_brand: UsbGuideBrand::Xiaomi,
+            help_guide_track: HelpGuideTrack::PhoneTablet,
+            apk_queue: Vec::new(),
+            apk_install_opts: ApkInstallOptions::default(),
+            apk_install_results: Vec::new(),
+            apk_extract_search: String::new(),
+            apk_extract_include_system: false,
+            apk_last_extract_dir: None,
+            show_smart_clean_modal: false,
+            smart_clean_cfg: SmartCleanConfig::default(),
+            smart_clean_last_report: None,
             preset_filter: PresetFilterMode::RecommendedForDevice,
             show_import_preset_bar: false,
             import_preset_path: String::new(),
@@ -1221,21 +1320,65 @@ impl ColkeApp {
     }
 
     pub fn recommended_presets_for_active_device(&self) -> Vec<Preset> {
-        let brand_key = self
-            .active_device_info
-            .as_ref()
-            .map(|d| d.os_flavor.brand_key())
-            .unwrap_or("all");
+        let Some(dev) = self.active_device_info.as_ref() else {
+            return self.all_presets();
+        };
+        let brand_key = dev.os_flavor.brand_key();
+        let is_stb = dev.form_factor == DeviceFormFactor::Stb;
+        let is_carhu = dev.form_factor == DeviceFormFactor::CarHeadUnit;
         let list: Vec<Preset> = self
             .all_presets()
             .into_iter()
-            .filter(|p| brand_key == "all" || p.matches_brand(brand_key))
+            .filter(|p| {
+                p.matches_brand(brand_key)
+                    || (is_stb && p.matches_brand("stb"))
+                    || (is_carhu && p.matches_brand("carhu"))
+            })
             .collect();
         if list.is_empty() {
             self.all_presets()
         } else {
             list
         }
+    }
+
+    /// Picks the best safe debloat preset + matched packages & footprint for 1-Click Smart Clean.
+    pub fn recommended_smart_clean_preset(&self) -> Option<(String, Vec<String>, u64)> {
+        let recs = self.recommended_presets_for_active_device();
+        let preferred_id = self.active_device_info.as_ref().map(|d| {
+            if d.form_factor == DeviceFormFactor::CarHeadUnit {
+                "carhu_safe_clean"
+            } else if d.form_factor == DeviceFormFactor::Stb {
+                "stb_android_tv_safe"
+            } else {
+                match d.os_flavor.brand_key() {
+                    "xiaomi" => "xiaomi_safe_clean",
+                    "samsung" => "samsung_safe",
+                    "transsion" => "transsion_safe",
+                    "oppo" => "coloros_safe",
+                    "vivo" => "vivo_safe",
+                    _ => "universal_games_partner",
+                }
+            }
+        });
+
+        let chosen = preferred_id
+            .and_then(|pid| {
+                recs.iter()
+                    .find(|p| p.id == pid && !self.cached_preset_matches(&p.id).is_empty())
+            })
+            .or_else(|| {
+                recs.iter()
+                    .find(|p| !self.cached_preset_matches(&p.id).is_empty())
+            })?;
+
+        let matches = self.cached_preset_matches(&chosen.id);
+        let bytes: u64 = matches
+            .iter()
+            .filter_map(|name| self.packages.iter().find(|p| &p.package_name == name))
+            .map(|p| p.apk_size_bytes)
+            .sum();
+        Some((chosen.name.clone(), matches, bytes))
     }
 
     pub fn rebuild_preset_cache(&mut self) {
@@ -1459,6 +1602,328 @@ impl ColkeApp {
             let _ = tx.send(WorkerEvent::LogLine(format!("-> adb pair {}", addr.trim())));
             let res = adb.pair_wireless(&addr, &code);
             let _ = tx.send(WorkerEvent::WirelessResult(res));
+        });
+    }
+
+    pub fn trigger_discover_mdns(&mut self) {
+        if self.mdns_scanning {
+            return;
+        }
+        self.mdns_scanning = true;
+        self.mdns_auto_scanned = true;
+        self.mdns_last_note = None;
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = adb.discover_mdns_services();
+            let _ = tx.send(WorkerEvent::MdnsServicesDone(res));
+        });
+    }
+
+    pub fn trigger_install_apk_queue(&mut self) {
+        if self.is_busy() || self.apk_queue.is_empty() {
+            return;
+        }
+        let Some(info) = self.active_device_info.as_ref() else {
+            return;
+        };
+        if info.connection_state != crate::models::AdbConnectionState::Device {
+            return;
+        }
+        let serial = info.serial.clone();
+        let files = self.apk_queue.clone();
+        let opts = self.apk_install_opts;
+        let dry_run = self.dry_run;
+        self.busy_message = Some(format!(
+            "Installing {} APK file(s){}...",
+            files.len(),
+            if dry_run { " [DRY RUN]" } else { "" }
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let mut results = Vec::with_capacity(files.len());
+            for (idx, path) in files.iter().enumerate() {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("app.apk");
+                let _ = tx.send(WorkerEvent::LogLine(format!(
+                    "-> APK Sideload [{}/{}]: {name}",
+                    idx + 1,
+                    files.len()
+                )));
+                let res = adb.install_apk_or_bundle(&serial, path, opts, dry_run);
+                let _ = tx.send(WorkerEvent::LogLine(format!(
+                    "   [{}] {} — {}",
+                    if res.success { "OK" } else { "FAIL" },
+                    res.file_name,
+                    res.detail
+                )));
+                results.push(res);
+            }
+            let _ = tx.send(WorkerEvent::ApkInstallDone(results));
+        });
+    }
+
+    pub fn trigger_extract_package_apk(&mut self, package_name: String) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(info) = self.active_device_info.as_ref() else {
+            return;
+        };
+        if info.connection_state != crate::models::AdbConnectionState::Device {
+            return;
+        }
+        let serial = info.serial.clone();
+        let dev_title = info.friendly_title();
+        self.busy_message = Some(format!("Extracting APK {package_name}..."));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "-> Extract APK: {package_name}"
+            )));
+            let res = adb.extract_package_apks_to_downloads(&serial, &dev_title, &package_name);
+            let _ = tx.send(WorkerEvent::ApkExtractDone { package_name, res });
+        });
+    }
+
+    pub fn trigger_smart_clean(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(info) = self.active_device_info.clone() else {
+            return;
+        };
+        if info.connection_state != crate::models::AdbConnectionState::Device {
+            return;
+        }
+
+        let cfg = self.smart_clean_cfg.clone();
+        let dry_run = self.dry_run;
+        let auto_backup = self.settings.auto_backup_apk;
+        let serial = info.serial.clone();
+        let device_title = info.friendly_title();
+
+        let (preset_name, debloat_entries) = if cfg.run_debloat {
+            if let Some((pname, pkg_names, _)) = self.recommended_smart_clean_preset() {
+                let entries: Vec<PackageEntry> = pkg_names
+                    .iter()
+                    .filter_map(|n| self.packages.iter().find(|p| &p.package_name == n).cloned())
+                    .collect();
+                (pname, entries)
+            } else {
+                ("Safe Clean".into(), Vec::new())
+            }
+        } else {
+            ("Quick Boost Only".into(), Vec::new())
+        };
+
+        let lang = self.settings.language;
+        let busy_txt = if dry_run {
+            tr(
+                lang,
+                "Smart Clean & Boost berjalan [DRY RUN]...",
+                "Running Smart Clean & Boost [DRY RUN]...",
+            )
+            .to_string()
+        } else {
+            tr(
+                lang,
+                "Smart Clean & Boost berjalan...",
+                "Running Smart Clean & Boost...",
+            )
+            .to_string()
+        };
+        self.smart_clean_last_report = None;
+        self.busy_message = Some(busy_txt);
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+
+        thread::spawn(move || {
+            let started = Instant::now();
+            let mut debloat_results = Vec::new();
+            let mut cache_freed_bytes = 0u64;
+            let mut ram_freed_kb = 0u64;
+            let mut ram_before_pct = 0u8;
+            let mut ram_after_pct = 0u8;
+            let mut anim_applied = false;
+            let mut dns_applied = false;
+            let mut step_notes = Vec::new();
+
+            if cfg.run_debloat && !debloat_entries.is_empty() {
+                let total = debloat_entries.len();
+                let _ = tx.send(WorkerEvent::SmartCleanStep(format!(
+                    "{} ({total} {})...",
+                    tr(lang, "Langkah 1: Debloat aman", "Step 1: Safe debloat"),
+                    tr(lang, "paket", "packages")
+                )));
+                for entry in debloat_entries {
+                    let rec = adb.execute_package_action(
+                        &serial,
+                        &entry,
+                        DebloatAction::UninstallUser0,
+                        dry_run,
+                        auto_backup,
+                    );
+                    let raw_low = rec.raw_output.to_lowercase();
+                    let disconnected = !rec.success
+                        && (raw_low.contains("device offline")
+                            || raw_low.contains("device not found")
+                            || raw_low.contains("closed"));
+                    debloat_results.push(rec);
+                    if disconnected {
+                        step_notes.push(
+                            tr(
+                                lang,
+                                "Koneksi ADB terputus saat debloat.",
+                                "ADB connection dropped during debloat.",
+                            )
+                            .into(),
+                        );
+                        break;
+                    }
+                }
+                let ok_n = debloat_results.iter().filter(|r| r.success).count();
+                step_notes.push(format!(
+                    "{}: {ok_n}/{total} {}",
+                    tr(lang, "Debloat preset", "Preset debloat"),
+                    tr(lang, "paket dibersihkan", "packages cleaned")
+                ));
+            }
+
+            if cfg.run_trim_cache {
+                let _ = tx.send(WorkerEvent::SmartCleanStep(
+                    tr(
+                        lang,
+                        "Langkah 2: Membersihkan cache sistem (pm trim-caches)...",
+                        "Step 2: Trimming system caches (pm trim-caches)...",
+                    )
+                    .into(),
+                ));
+                match adb.trim_system_caches(&serial, dry_run) {
+                    Ok((freed, _)) => {
+                        cache_freed_bytes = freed;
+                        step_notes.push(format!(
+                            "{} (+{})",
+                            tr(lang, "Trim cache sistem selesai", "System cache trimmed"),
+                            format_bytes(freed)
+                        ));
+                    }
+                    Err(e) => step_notes.push(format!(
+                        "{}: {e}",
+                        tr(lang, "Trim cache dilewati", "Cache trim skipped")
+                    )),
+                }
+            }
+
+            if cfg.run_ram_boost {
+                let _ = tx.send(WorkerEvent::SmartCleanStep(
+                    tr(
+                        lang,
+                        "Langkah 3: Mengoptimalkan RAM latar belakang (am kill-all)...",
+                        "Step 3: Optimizing background RAM (am kill-all)...",
+                    )
+                    .into(),
+                ));
+                match adb.optimize_memory_kill_all(&serial, dry_run) {
+                    Ok((before, after, _)) => {
+                        ram_freed_kb = after.available_kb.saturating_sub(before.available_kb);
+                        ram_before_pct = before.used_percent();
+                        ram_after_pct = after.used_percent();
+                        step_notes.push(format!(
+                            "{} (+{})",
+                            tr(lang, "Optimasi RAM selesai", "RAM optimization done"),
+                            format_bytes(ram_freed_kb.saturating_mul(1024))
+                        ));
+                    }
+                    Err(e) => step_notes.push(format!(
+                        "{}: {e}",
+                        tr(lang, "Optimasi RAM dilewati", "RAM optimization skipped")
+                    )),
+                }
+            }
+
+            if cfg.run_anim_boost {
+                let _ = tx.send(WorkerEvent::SmartCleanStep(
+                    tr(
+                        lang,
+                        "Langkah 4: Menerapkan Boost Animasi 0.5x...",
+                        "Step 4: Applying 0.5x Snappy Animation Boost...",
+                    )
+                    .into(),
+                ));
+                match perf::apply_animation_scale(&adb, &serial, 0.5, dry_run) {
+                    Ok(_) => {
+                        anim_applied = true;
+                        step_notes.push(
+                            tr(
+                                lang,
+                                "Animasi UI dipercepat ke 0.5x",
+                                "UI animation speed boosted to 0.5x",
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(e) => step_notes.push(format!(
+                        "{}: {e}",
+                        tr(lang, "Animasi 0.5x dilewati", "0.5x animation skipped")
+                    )),
+                }
+            }
+
+            if cfg.run_private_dns {
+                let _ = tx.send(WorkerEvent::SmartCleanStep(
+                    tr(
+                        lang,
+                        "Langkah 5: Mengaktifkan Private DNS AdGuard...",
+                        "Step 5: Enabling AdGuard Private DNS...",
+                    )
+                    .into(),
+                ));
+                match perf::apply_private_dns(
+                    &adb,
+                    &serial,
+                    "hostname",
+                    Some("dns.adguard-dns.com"),
+                    dry_run,
+                ) {
+                    Ok(_) => {
+                        dns_applied = true;
+                        step_notes.push(
+                            tr(
+                                lang,
+                                "Private DNS AdGuard aktif (dns.adguard-dns.com)",
+                                "AdGuard Private DNS enabled (dns.adguard-dns.com)",
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(e) => step_notes.push(format!(
+                        "{}: {e}",
+                        tr(lang, "Private DNS dilewati", "Private DNS skipped")
+                    )),
+                }
+            }
+
+            let report = SmartCleanReport {
+                serial,
+                device_title,
+                preset_name,
+                dry_run,
+                duration_ms: started.elapsed().as_millis(),
+                debloat_results,
+                cache_freed_bytes,
+                ram_freed_kb,
+                ram_before_pct,
+                ram_after_pct,
+                anim_applied,
+                dns_applied,
+                step_notes,
+            };
+            let _ = tx.send(WorkerEvent::SmartCleanDone(Box::new(report)));
         });
     }
 
@@ -2317,6 +2782,187 @@ impl ColkeApp {
                             };
                             self.toast = Some((toast_msg, c.amber));
                         }
+                    }
+                }
+                WorkerEvent::MdnsServicesDone(res) => {
+                    self.mdns_scanning = false;
+                    match res {
+                        Ok(list) => {
+                            let n = list.len();
+                            self.mdns_last_note = Some(if n == 0 {
+                                tr(
+                                    self.settings.language,
+                                    "Belum ditemukan perangkat Wireless Debugging di Wi-Fi lokal. Pastikan Wireless Debugging aktif di HP/Head Unit.",
+                                    "No Wireless Debugging services found on local Wi-Fi. Ensure Wireless Debugging is turned ON.",
+                                )
+                                .to_string()
+                            } else {
+                                format!(
+                                    "{n} {}",
+                                    tr(
+                                        self.settings.language,
+                                        "layanan Wi-Fi ADB ditemukan otomatis!",
+                                        "Wi-Fi ADB service(s) discovered automatically!",
+                                    )
+                                )
+                            });
+                            self.mdns_services = list;
+                        }
+                        Err(e) => {
+                            self.mdns_last_note = Some(format!("mDNS tidak tersedia: {e}"));
+                            self.mdns_services.clear();
+                        }
+                    }
+                }
+                WorkerEvent::ApkInstallDone(results) => {
+                    self.busy_message = None;
+                    let lang = self.settings.language;
+                    let ok_n = results.iter().filter(|r| r.success).count();
+                    let fail_n = results.len().saturating_sub(ok_n);
+                    self.apk_install_results = results;
+                    if fail_n == 0 {
+                        self.apk_queue.clear();
+                        self.toast = Some((
+                            if lang == Language::Id {
+                                format!("Install APK selesai: {ok_n} file berhasil dipasang!")
+                            } else {
+                                format!("APK sideload complete: {ok_n} package(s) installed!")
+                            },
+                            c.green,
+                        ));
+                    } else {
+                        self.toast = Some((
+                            if lang == Language::Id {
+                                format!("Install APK selesai: {ok_n} sukses, {fail_n} gagal.")
+                            } else {
+                                format!("APK sideload finished: {ok_n} succeeded, {fail_n} failed.")
+                            },
+                            c.amber,
+                        ));
+                    }
+                    if ok_n > 0 && !self.dry_run {
+                        self.trigger_full_refresh();
+                    }
+                }
+                WorkerEvent::ApkExtractDone { package_name, res } => {
+                    self.busy_message = None;
+                    let lang = self.settings.language;
+                    match res {
+                        Ok((dir, count, bytes)) => {
+                            self.log(format!(
+                                "Extracted {package_name} ({count} APK, {}) -> {}",
+                                format_bytes(bytes),
+                                dir.display()
+                            ));
+                            self.apk_last_extract_dir = Some(dir.clone());
+                            self.toast = Some((
+                                if lang == Language::Id {
+                                    format!(
+                                        "APK {package_name} berhasil diekstrak ({count} file • {})!",
+                                        format_bytes(bytes)
+                                    )
+                                } else {
+                                    format!(
+                                        "Extracted {package_name} ({count} APK file(s) • {})!",
+                                        format_bytes(bytes)
+                                    )
+                                },
+                                c.green,
+                            ));
+                            reveal_in_file_manager(&dir, false);
+                        }
+                        Err(e) => {
+                            self.log(format!("Extract APK failed ({package_name}): {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::SmartCleanStep(msg) => {
+                    self.busy_message = Some(msg.clone());
+                    self.log(format!("[Smart Clean] {msg}"));
+                }
+                WorkerEvent::SmartCleanDone(report_box) => {
+                    self.busy_message = None;
+                    let rep = *report_box;
+                    if !rep.dry_run
+                        && let Some(dev_info) = self.active_device_info.as_ref()
+                        && dev_info.serial == rep.serial
+                    {
+                        if !rep.debloat_results.is_empty() {
+                            record_session(
+                                &mut self.history,
+                                dev_info,
+                                Some(format!("Smart Clean: {}", rep.preset_name)),
+                                false,
+                                rep.debloat_results.clone(),
+                            );
+                        }
+                        if rep.cache_freed_bytes > 0 {
+                            record_cache_win(&mut self.history, dev_info, rep.cache_freed_bytes);
+                        }
+                        if rep.ram_freed_kb > 0 {
+                            record_memory_win(
+                                &mut self.history,
+                                dev_info,
+                                rep.ram_freed_kb.saturating_mul(1024),
+                                rep.ram_before_pct,
+                                rep.ram_after_pct,
+                            );
+                        }
+                        if rep.anim_applied {
+                            record_tune_win(
+                                &mut self.history,
+                                dev_info,
+                                "Smart Clean: Animation 0.5x",
+                            );
+                        }
+                        if rep.dns_applied {
+                            record_tune_win(
+                                &mut self.history,
+                                dev_info,
+                                "Smart Clean: Private DNS AdGuard",
+                            );
+                        }
+                        let _ = save_history(&self.history);
+                    }
+                    let debloat_ok = rep.debloat_results.iter().filter(|r| r.success).count();
+                    let debloat_bytes: u64 = rep
+                        .debloat_results
+                        .iter()
+                        .filter(|r| r.success)
+                        .map(|r| r.size_bytes)
+                        .sum();
+                    let total_freed = debloat_bytes.saturating_add(rep.cache_freed_bytes);
+                    let lang = self.settings.language;
+                    self.toast = Some((
+                        if rep.dry_run {
+                            if lang == Language::Id {
+                                format!(
+                                    "Simulasi Smart Clean selesai ({debloat_ok} paket + boost siap dijalankan)!"
+                                )
+                            } else {
+                                format!(
+                                    "Smart Clean dry run complete ({debloat_ok} packages + boosts ready)!"
+                                )
+                            }
+                        } else if lang == Language::Id {
+                            format!(
+                                "Anda Menang Banyak!! Smart Clean selesai: {debloat_ok} bloatware dibersihkan, +{} ruang & RAM lebih lega!",
+                                format_bytes(total_freed)
+                            )
+                        } else {
+                            format!(
+                                "You Won Big!! Smart Clean complete: {debloat_ok} bloat removed, +{} space & RAM freed!",
+                                format_bytes(total_freed)
+                            )
+                        },
+                        c.green,
+                    ));
+                    let should_refresh = !rep.dry_run && debloat_ok > 0;
+                    self.smart_clean_last_report = Some(rep);
+                    self.show_smart_clean_modal = true;
+                    if should_refresh {
+                        self.trigger_full_refresh();
                     }
                 }
                 WorkerEvent::FullRefreshDone {
@@ -4555,7 +5201,11 @@ impl ColkeApp {
 
     fn render_wireless_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
         if !self.show_wireless_modal {
+            self.mdns_auto_scanned = false;
             return;
+        }
+        if !self.mdns_auto_scanned && !self.mdns_scanning {
+            self.trigger_discover_mdns();
         }
         let c = self.colors();
         let lang = self.settings.language;
@@ -4564,29 +5214,167 @@ impl ColkeApp {
         let mut close = false;
         let mut do_connect = None;
         let mut do_pair = None;
+        let mut do_rescan_mdns = false;
         let busy = self.is_busy();
+
+        let pair_addr_err = if self.wireless_pair_addr.trim().is_empty() {
+            None
+        } else {
+            validate_wireless_endpoint(&self.wireless_pair_addr, false).err()
+        };
+        let pair_code_err = if self.wireless_pair_code.trim().is_empty() {
+            None
+        } else {
+            validate_pairing_code(&self.wireless_pair_code).err()
+        };
+        let conn_addr_err = if self.wireless_connect_addr.trim().is_empty() {
+            None
+        } else {
+            validate_wireless_endpoint(&self.wireless_connect_addr, true).err()
+        };
 
         egui::Window::new(tr(
             lang,
-            "Wireless ADB (Wi-Fi Debugging)",
-            "Wireless ADB (Wi-Fi Debugging)",
+            "Wireless ADB (Wi-Fi Debugging & Auto-Discovery)",
+            "Wireless ADB (Wi-Fi Debugging & Auto-Discovery)",
         ))
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(480.0)
+        .default_width(530.0)
         .show(ctx, |ui| {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Hubungkan perangkat Android (HP, Tablet, STB, atau Car Head Unit) tanpa kabel USB pada jaringan Wi-Fi / LAN yang sama.",
-                    "Connect any Android device (Phone, Tablet, STB, or Car Head Unit) wirelessly over the same Wi-Fi / LAN.",
+                    "Hubungkan perangkat Android (HP, Tablet, STB, atau Car Head Unit) tanpa kabel USB pada jaringan Wi-Fi / Hotspot yang sama.",
+                    "Connect any Android device (Phone, Tablet, STB, or Car Head Unit) wirelessly over the same Wi-Fi / Hotspot.",
                 ))
                 .size(12.0)
                 .color(c.text_secondary),
             );
-            ui.add_space(10.0);
+            ui.add_space(9.0);
+
+            // Auto-Discovery mDNS Panel
+            Frame::new()
+                .fill(c.bg_card_alt)
+                .stroke(Stroke::new(1.0, c.green_border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        status_dot(
+                            ui,
+                            if self.mdns_services.is_empty() {
+                                c.amber
+                            } else {
+                                c.green
+                            },
+                            4.0,
+                        );
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Auto-Discovery Perangkat Wi-Fi (mDNS)",
+                                "Nearby Wi-Fi ADB Auto-Discovery (mDNS)",
+                            ))
+                            .strong()
+                            .size(12.3)
+                            .color(c.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.mdns_scanning,
+                                    egui::Button::new(if self.mdns_scanning {
+                                        tr(lang, "Memindai...", "Scanning...")
+                                    } else {
+                                        tr(lang, "Pindai Ulang Wi-Fi", "Scan Wi-Fi")
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                do_rescan_mdns = true;
+                            }
+                        });
+                    });
+
+                    if !self.mdns_services.is_empty() {
+                        ui.add_space(6.0);
+                        let services = self.mdns_services.clone();
+                        for svc in services {
+                            Frame::new()
+                                .fill(c.bg_card)
+                                .stroke(Stroke::new(1.0, c.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if svc.is_pairing {
+                                            badge(
+                                                ui,
+                                                tr(lang, "PASANGKAN", "PAIRING"),
+                                                c.amber,
+                                                c.amber_bg,
+                                            );
+                                        } else {
+                                            badge(
+                                                ui,
+                                                tr(lang, "SIAP HUBUNG", "CONNECT"),
+                                                c.green,
+                                                c.green_bg,
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new(&svc.addr)
+                                                .monospace()
+                                                .strong()
+                                                .size(11.8)
+                                                .color(c.text),
+                                        );
+                                        ui.label(
+                                            RichText::new(&svc.name).size(10.5).color(c.muted),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if svc.is_pairing {
+                                                    if ui
+                                                        .small_button(tr(
+                                                            lang,
+                                                            "Isi ke Pair",
+                                                            "Fill Pair",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.wireless_pair_addr = svc.addr.clone();
+                                                    }
+                                                } else if primary_button(
+                                                    ui,
+                                                    &c,
+                                                    tr(lang, "Hubungkan", "Connect"),
+                                                    !busy,
+                                                    c.accent_btn,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.wireless_connect_addr = svc.addr.clone();
+                                                    do_connect = Some(svc.addr.clone());
+                                                    close = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    } else if let Some(note) = &self.mdns_last_note {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(note).size(11.0).color(c.muted));
+                    }
+                });
+
+            ui.add_space(9.0);
 
             Frame::new()
                 .fill(c.bg_card_alt)
@@ -4597,18 +5385,18 @@ impl ColkeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Langkah A — Pairing Perangkat Baru (sekali saja)",
-                            "Step A — Pair New Device (first time only)",
+                            "Langkah A — Pairing Perangkat Baru (Android 11–16, sekali saja)",
+                            "Step A — Pair New Device (Android 11–16, first time only)",
                         ))
                         .strong()
-                        .size(12.5)
+                        .size(12.4)
                         .color(c.accent),
                     );
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Di HP: Opsi Pengembang -> Wireless Debugging -> Pair device with pairing code.",
-                            "On Phone: Developer Options -> Wireless Debugging -> Pair device with pairing code.",
+                            "Buka Wireless Debugging -> Pair device with pairing code. Masukkan IP:Port (kiri) dan 6 digit Kode Pairing (kanan).",
+                            "Open Wireless Debugging -> Pair device with pairing code. Enter IP:Port (left) and 6-digit Pairing Code (right).",
                         ))
                         .size(11.0)
                         .color(c.muted),
@@ -4617,27 +5405,41 @@ impl ColkeApp {
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.wireless_pair_addr)
-                                .desired_width(185.0)
+                                .desired_width(215.0)
                                 .hint_text("192.168.1.25:37421"),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.wireless_pair_code)
-                                .desired_width(110.0)
-                                .hint_text("6-digit code"),
+                                .desired_width(120.0)
+                                .hint_text(tr(lang, "Kode 6 digit", "6-digit code")),
                         );
                         let ok = !busy
                             && !self.wireless_pair_addr.trim().is_empty()
-                            && !self.wireless_pair_code.trim().is_empty();
-                        if primary_button(ui, &c, "Pair", ok, c.accent_btn).clicked() {
+                            && !self.wireless_pair_code.trim().is_empty()
+                            && pair_addr_err.is_none()
+                            && pair_code_err.is_none();
+                        if primary_button(
+                            ui,
+                            &c,
+                            tr(lang, "Pasangkan", "Pair"),
+                            ok,
+                            c.accent_btn,
+                        )
+                        .clicked()
+                        {
                             do_pair = Some((
                                 self.wireless_pair_addr.clone(),
                                 self.wireless_pair_code.clone(),
                             ));
                         }
                     });
+                    if let Some(err) = pair_addr_err.or(pair_code_err) {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber));
+                    }
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(9.0);
 
             Frame::new()
                 .fill(c.bg_card_alt)
@@ -4648,29 +5450,56 @@ impl ColkeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Langkah B — Connect (IP & Port Wireless Debugging)",
-                            "Step B — Connect (Wireless Debugging IP & Port)",
+                            "Langkah B — Connect (IP:Port Wireless Debugging atau IP Car HU / STB)",
+                            "Step B — Connect (Wireless Debugging IP:Port or Car HU / STB IP)",
                         ))
                         .strong()
-                        .size(12.5)
+                        .size(12.4)
                         .color(c.green),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Untuk Car Head Unit / STB dengan ADB TCP/IP, cukup ketik IP (otomatis memakai port :5555).",
+                            "For Car Head Units / STBs with ADB TCP/IP, typing just the IP defaults automatically to :5555.",
+                        ))
+                        .size(10.8)
+                        .color(c.muted),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.wireless_connect_addr)
-                                .desired_width(295.0)
-                                .hint_text("192.168.1.25:41283"),
+                                .desired_width(345.0)
+                                .hint_text(tr(
+                                    lang,
+                                    "192.168.1.25:41283 atau 192.168.43.88",
+                                    "192.168.1.25:41283 or 192.168.43.88",
+                                )),
                         );
-                        let ok = !busy && !self.wireless_connect_addr.trim().is_empty();
-                        if primary_button(ui, &c, "Connect", ok, c.accent_btn).clicked() {
+                        let ok = !busy
+                            && !self.wireless_connect_addr.trim().is_empty()
+                            && conn_addr_err.is_none();
+                        if primary_button(
+                            ui,
+                            &c,
+                            tr(lang, "Hubungkan", "Connect"),
+                            ok,
+                            c.accent_btn,
+                        )
+                        .clicked()
+                        {
                             do_connect = Some(self.wireless_connect_addr.clone());
                             close = true;
                         }
                     });
+                    if let Some(err) = conn_addr_err {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber));
+                    }
                 });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr(lang, "Tutup", "Close")).clicked() {
@@ -4680,14 +5509,302 @@ impl ColkeApp {
             });
         });
 
-        if close {
-            self.show_wireless_modal = false;
+        if do_rescan_mdns {
+            self.trigger_discover_mdns();
         }
         if let Some((addr, code)) = do_pair {
             self.trigger_wireless_pair(addr, code);
         }
         if let Some(addr) = do_connect {
             self.trigger_wireless_connect(addr);
+        }
+        if close {
+            self.show_wireless_modal = false;
+        }
+    }
+
+    fn render_smart_clean_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        if !self.show_smart_clean_modal {
+            return;
+        }
+        let c = self.colors();
+        let lang = self.settings.language;
+        self.render_backdrop(ctx, backdrop_id);
+
+        let mut close = false;
+        let mut run_now = false;
+        let mut open_kpi = false;
+        let busy = self.is_busy();
+        let recommended = self.recommended_smart_clean_preset();
+        let last_rep = self.smart_clean_last_report.clone();
+
+        egui::Window::new(tr(
+            lang,
+            "1-Click Smart Clean & Boost",
+            "1-Click Smart Clean & Boost",
+        ))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(540.0)
+        .show(ctx, |ui| {
+            if let Some(rep) = last_rep {
+                let debloat_ok = rep.debloat_results.iter().filter(|r| r.success).count();
+                let debloat_bytes: u64 = rep
+                    .debloat_results
+                    .iter()
+                    .filter(|r| r.success)
+                    .map(|r| r.size_bytes)
+                    .sum();
+                let total_freed = debloat_bytes.saturating_add(rep.cache_freed_bytes);
+
+                ui.horizontal(|ui| {
+                    tool_icon(ui, ToolIconKind::Trophy, 34.0, c.green, c.green_bg, true);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if rep.dry_run {
+                                    tr(lang, "Simulasi Smart Clean Selesai", "Smart Clean Dry Run Done")
+                                } else {
+                                    tr(lang, "Anda Menang Banyak!! Smart Clean Selesai", "You Won Big!! Smart Clean Complete")
+                                })
+                                .size(15.5)
+                                .strong(),
+                            );
+                            badge(
+                                ui,
+                                if rep.dry_run {
+                                    "DRY RUN"
+                                } else {
+                                    tr(lang, "SELESAI", "DONE")
+                                },
+                                c.green,
+                                c.green_bg,
+                            );
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "{} • {:.1}s",
+                                rep.device_title,
+                                rep.duration_ms as f64 / 1000.0
+                            ))
+                            .size(11.5)
+                            .color(c.muted),
+                        );
+                    });
+                });
+
+                ui.add_space(10.0);
+                ui.columns(3, |cols| {
+                    kpi_card(
+                        &mut cols[0],
+                        &c,
+                        tr(lang, "BLOAT DIBERSIHKAN", "BLOAT CLEANED"),
+                        &format!("{debloat_ok} pkg"),
+                        &format!("~{}", format_bytes(debloat_bytes)),
+                        c.green,
+                    );
+                    kpi_card(
+                        &mut cols[1],
+                        &c,
+                        tr(lang, "TOTAL RUANG BEBAS", "SPACE RECLAIMED"),
+                        &format!("+{}", format_bytes(total_freed)),
+                        tr(lang, "Debloat + Trim Cache", "Debloat + Cache Trim"),
+                        c.blue,
+                    );
+                    kpi_card(
+                        &mut cols[2],
+                        &c,
+                        tr(lang, "RAM DILEPAS", "RAM FREED"),
+                        &format!("+{}", format_bytes(rep.ram_freed_kb.saturating_mul(1024))),
+                        if rep.anim_applied {
+                            tr(lang, "Animasi 0.5x ✓", "0.5x Animation ✓")
+                        } else {
+                            tr(lang, "Optimasi Latar ✓", "Background Boost ✓")
+                        },
+                        c.amber,
+                    );
+                });
+
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        for note in &rep.step_notes {
+                            ui.label(RichText::new(format!("✓  {note}")).size(11.8).color(c.text));
+                        }
+                    });
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(tr(lang, "Jalankan Ulang", "Run Again"))
+                        .clicked()
+                    {
+                        self.smart_clean_last_report = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(
+                            ui,
+                            &c,
+                            tr(lang, "Lihat Dashboard KPI ->", "Open Victory KPI ->"),
+                            true,
+                            c.green,
+                        )
+                        .clicked()
+                        {
+                            open_kpi = true;
+                            close = true;
+                        }
+                        if ui.button(tr(lang, "Tutup", "Close")).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    tool_icon(ui, ToolIconKind::Bolt, 34.0, c.green, c.green_bg, true);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Sapu Bersih & Percepat Perangkat dalam 1 Klik Aman",
+                                "Safe 1-Click Cleanup & Performance Boost",
+                            ))
+                            .size(14.8)
+                            .strong(),
+                        );
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "100% Non-Root, Bootloop Guard aktif, Auto-Backup APK otomatis & bisa di-restore 1 klik kapan saja.",
+                                "100% Non-Root, Bootloop Guard ON, automatic APK backup & instant 1-click restore.",
+                            ))
+                            .size(11.4)
+                            .color(c.text_secondary),
+                        );
+                    });
+                });
+
+                ui.add_space(10.0);
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        let debloat_lbl = if let Some((ref pname, ref pkgs, bytes)) = recommended {
+                            format!(
+                                "{} — {} ({} {} • ~{})",
+                                tr(lang, "1. Debloat Preset Aman", "1. Safe Preset Debloat"),
+                                pname,
+                                pkgs.len(),
+                                tr(lang, "paket", "packages"),
+                                format_bytes(bytes)
+                            )
+                        } else {
+                            tr(
+                                lang,
+                                "1. Debloat Preset Aman (perangkat sudah bersih dari bloat preset!)",
+                                "1. Safe Preset Debloat (device already clean of preset bloat!)",
+                            )
+                            .to_string()
+                        };
+                        ui.checkbox(&mut self.smart_clean_cfg.run_debloat, debloat_lbl);
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.smart_clean_cfg.run_trim_cache,
+                            tr(
+                                lang,
+                                "2. Bersihkan Cache Sistem (pm trim-caches — aman, tidak hapus login)",
+                                "2. Purge System App Caches (pm trim-caches — safe, preserves logins)",
+                            ),
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.smart_clean_cfg.run_ram_boost,
+                            tr(
+                                lang,
+                                "3. Optimasi RAM Latar Belakang (am kill-all)",
+                                "3. Optimize Background RAM (am kill-all)",
+                            ),
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.smart_clean_cfg.run_anim_boost,
+                            tr(
+                                lang,
+                                "4. Quick Boost Animasi UI ke 0.5x Snappy (layar terasa 2× lebih responsif)",
+                                "4. Quick Boost UI Animation Scale to 0.5x Snappy (2× snappier feel)",
+                            ),
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.smart_clean_cfg.run_private_dns,
+                            tr(
+                                lang,
+                                "5. (Opsional) Aktifkan Private DNS AdGuard (blokir iklan in-app tanpa VPN)",
+                                "5. (Optional) Enable AdGuard Private DNS (block in-app ads without VPN)",
+                            ),
+                        );
+                    });
+
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.dry_run,
+                    tr(
+                        lang,
+                        "Jalankan sebagai Simulasi (Dry Run — tanpa mengubah perangkat)",
+                        "Run as Simulation (Dry Run — no device changes)",
+                    ),
+                );
+
+                let any_selected = self.smart_clean_cfg.run_debloat
+                    || self.smart_clean_cfg.run_trim_cache
+                    || self.smart_clean_cfg.run_ram_boost
+                    || self.smart_clean_cfg.run_anim_boost
+                    || self.smart_clean_cfg.run_private_dns;
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(
+                            ui,
+                            &c,
+                            if self.dry_run {
+                                tr(lang, "Mulai Simulasi Smart Clean", "Start Dry Run Smart Clean")
+                            } else {
+                                tr(lang, "Mulai Smart Clean Sekarang", "Start Smart Clean Now")
+                            },
+                            !busy && any_selected,
+                            c.green,
+                        )
+                        .clicked()
+                        {
+                            run_now = true;
+                        }
+                        if ui.button(tr(lang, "Batal", "Cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            }
+        });
+
+        if run_now {
+            self.trigger_smart_clean();
+        }
+        if open_kpi {
+            self.kpi_scope = KpiScope::ActiveDevice;
+            self.show_kpi_modal = true;
+        }
+        if close {
+            self.show_smart_clean_modal = false;
+            self.smart_clean_last_report = None;
         }
     }
 
@@ -4733,9 +5850,19 @@ impl ColkeApp {
                     if summary.dry_run {
                         badge(ui, "DRY RUN", c.accent, c.blue_bg);
                     } else if summary.failed == 0 {
-                        badge(ui, "100% SUKSES", c.green, c.green_bg);
+                        badge(
+                            ui,
+                            tr(lang, "100% SUKSES", "100% SUCCESS"),
+                            c.green,
+                            c.green_bg,
+                        );
                     } else {
-                        badge(ui, &format!("{} FAIL", summary.failed), c.amber, c.amber_bg);
+                        badge(
+                            ui,
+                            &format!("{} {}", summary.failed, tr(lang, "GAGAL", "FAILED")),
+                            c.amber,
+                            c.amber_bg,
+                        );
                     }
                 });
             });
@@ -5296,6 +6423,7 @@ impl ColkeApp {
             || self.show_usb_guide_modal
             || self.show_bug_report_modal
             || self.show_scrcpy_modal
+            || self.show_smart_clean_modal
     }
 
     fn render_update_available_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
@@ -6011,7 +7139,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::DeviceCheck,
-                        tr(lang, "Device", "Device"),
+                        tr(lang, "Perangkat", "Device"),
                         None,
                     );
                     top_nav_item(
@@ -6019,7 +7147,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::Presets,
-                        tr(lang, "Presets", "Presets"),
+                        tr(lang, "Preset", "Presets"),
                         None,
                     );
                     top_nav_item(
@@ -6027,7 +7155,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::Packages,
-                        tr(lang, "Packages", "Packages"),
+                        tr(lang, "Paket", "Packages"),
                         if active_pkg_n > 0 {
                             Some(active_pkg_n.to_string())
                         } else {
@@ -6039,7 +7167,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::Tools,
-                        "Tools",
+                        tr(lang, "Alat", "Tools"),
                         None,
                     );
                     top_nav_item(
@@ -6047,7 +7175,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::History,
-                        "History",
+                        tr(lang, "Riwayat", "History"),
                         None,
                     );
                     if self.experimental_unlocked {
@@ -6056,7 +7184,7 @@ impl eframe::App for ColkeApp {
                             &c,
                             &mut self.active_tab,
                             ActiveTab::Experimental,
-                            "Experimental",
+                            tr(lang, "Eksperimental", "Experimental"),
                             None,
                         );
                     }
@@ -6065,7 +7193,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::Help,
-                        tr(lang, "Help / Panduan", "Help / Guide"),
+                        tr(lang, "Panduan", "Guide"),
                         None,
                     );
                     top_nav_item(
@@ -6073,7 +7201,7 @@ impl eframe::App for ColkeApp {
                         &c,
                         &mut self.active_tab,
                         ActiveTab::About,
-                        tr(lang, "What's New", "What's New"),
+                        tr(lang, "Info & Rilis", "What's New"),
                         None,
                     );
 
@@ -6093,12 +7221,12 @@ impl eframe::App for ColkeApp {
                             ui,
                             &c,
                             ToolIconKind::Bolt,
-                            tr(lang, "Rescan", "Rescan"),
+                            tr(lang, "Pindai", "Rescan"),
                             c.red,
                             !busy,
                             tr(
                                 lang,
-                                "Pindai ulang ADB & daftar paket HP",
+                                "Pindai ulang ADB & daftar paket perangkat",
                                 "Rescan ADB & device packages",
                             ),
                         ) {
@@ -6109,7 +7237,7 @@ impl eframe::App for ColkeApp {
                             ui,
                             &c,
                             ToolIconKind::InfoSpark,
-                            "Bug",
+                            tr(lang, "Lapor", "Bug"),
                             c.amber,
                             true,
                             tr(
@@ -6125,13 +7253,13 @@ impl eframe::App for ColkeApp {
                             ui,
                             &c,
                             ToolIconKind::HistoryClock,
-                            "Sync",
+                            tr(lang, "Sinkron", "Sync"),
                             c.text_secondary,
                             !busy,
                             tr(
                                 lang,
-                                "Sinkron database paket UAD-ng",
-                                "Sync UAD-ng community package DB",
+                                "Sinkronisasi database paket komunitas UAD-ng",
+                                "Sync UAD-ng community package database",
                             ),
                         ) {
                             self.trigger_sync_uad();
@@ -6146,8 +7274,8 @@ impl eframe::App for ColkeApp {
                             true,
                             tr(
                                 lang,
-                                "Hubungkan perangkat (HP / Tablet / STB / Head Unit) via Wireless ADB",
-                                "Connect device (Phone / Tablet / STB / Head Unit) over Wireless ADB",
+                                "Hubungkan perangkat (HP / Tablet / STB / Car Head Unit) via Wi-Fi ADB",
+                                "Connect device (Phone / Tablet / STB / Car Head Unit) over Wi-Fi ADB",
                             ),
                         ) {
                             self.show_wireless_modal = true;
@@ -6160,7 +7288,7 @@ impl eframe::App for ColkeApp {
                             self.settings.language.code(),
                             c.text_secondary,
                             true,
-                            "Switch Language (ID / EN)",
+                            tr(lang, "Ganti Bahasa (ID / EN)", "Switch Language (ID / EN)"),
                         ) {
                             self.settings.language = self.settings.language.toggle();
                             self.persist_settings();
@@ -6171,9 +7299,9 @@ impl eframe::App for ColkeApp {
                             &c,
                             ToolIconKind::ShieldCheck,
                             if self.settings.dark_mode {
-                                "Dark"
+                                tr(lang, "Gelap", "Dark")
                             } else {
-                                "Style"
+                                tr(lang, "Tema", "Theme")
                             },
                             c.accent,
                             true,
@@ -6216,15 +7344,26 @@ impl eframe::App for ColkeApp {
                             if info.connection_state
                                 == crate::models::AdbConnectionState::Device =>
                         {
-                            (c.green, format!("DEVICE: {}", info.friendly_title()))
+                            (
+                                c.green,
+                                format!(
+                                    "{}: {}",
+                                    tr(lang, "PERANGKAT", "DEVICE"),
+                                    info.friendly_title()
+                                ),
+                            )
                         }
                         Some(info)
                             if info.connection_state
                                 == crate::models::AdbConnectionState::Unauthorized =>
                         {
-                            (c.amber, "DEVICE: UNAUTHORIZED".into())
+                            (
+                                c.amber,
+                                tr(lang, "PERANGKAT: BELUM DIIZINKAN", "DEVICE: UNAUTHORIZED")
+                                    .into(),
+                            )
                         }
-                        _ => (c.amber, "STATUS: STANDBY".into()),
+                        _ => (c.amber, tr(lang, "STATUS: SIAGA", "STATUS: STANDBY").into()),
                     };
                     status_dot(ui, dot_col, 3.0);
                     ui.label(RichText::new(dev_status).monospace().size(11.0).strong());
@@ -6234,11 +7373,15 @@ impl eframe::App for ColkeApp {
                     let adb_ok = !self.adb_version_text.starts_with("Error:")
                         && !self.adb_version_text.starts_with("Checking");
                     let adb_chip = egui::Button::new(
-                        RichText::new(if adb_ok { "ADB READY" } else { "ADB MISSING" })
-                            .monospace()
-                            .size(10.0)
-                            .strong()
-                            .color(if adb_ok { c.green } else { c.red }),
+                        RichText::new(if adb_ok {
+                            tr(lang, "ADB SIAP", "ADB READY")
+                        } else {
+                            tr(lang, "ADB BELUM ADA", "ADB MISSING")
+                        })
+                        .monospace()
+                        .size(10.0)
+                        .strong()
+                        .color(if adb_ok { c.green } else { c.red }),
                     )
                     .fill(if adb_ok { c.green_bg } else { c.red_bg })
                     .stroke(Stroke::new(
@@ -6261,7 +7404,7 @@ impl eframe::App for ColkeApp {
                     if active_pkg_n > 0 {
                         ui.separator();
                         ui.label(
-                            RichText::new(format!("PKGS: {active_pkg_n}"))
+                            RichText::new(format!("{}: {active_pkg_n}", tr(lang, "PAKET", "PKGS")))
                                 .monospace()
                                 .size(10.5)
                                 .color(c.muted),
@@ -6293,7 +7436,7 @@ impl eframe::App for ColkeApp {
                         if bottom_toggle_chip(
                             ui,
                             &c,
-                            "Backup APK",
+                            tr(lang, "Backup APK", "APK Backup"),
                             self.settings.auto_backup_apk,
                             false,
                         ) {
@@ -6308,7 +7451,7 @@ impl eframe::App for ColkeApp {
                         if bottom_toggle_chip(
                             ui,
                             &c,
-                            "Watch USB",
+                            tr(lang, "Pantau USB", "Watch USB"),
                             self.settings.auto_watch_usb,
                             false,
                         ) {
@@ -6337,7 +7480,7 @@ impl eframe::App for ColkeApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("ADB ACTIVITY LOG")
+                            RichText::new(tr(lang, "LOG AKTIVITAS ADB", "ADB ACTIVITY LOG"))
                                 .size(11.0)
                                 .strong()
                                 .color(c.accent),
@@ -6346,7 +7489,7 @@ impl eframe::App for ColkeApp {
                             if ui.small_button("✕").clicked() {
                                 self.show_console = false;
                             }
-                            if ui.small_button("Clear").clicked() {
+                            if ui.small_button(tr(lang, "Bersihkan", "Clear")).clicked() {
                                 self.logs.clear();
                             }
                         });
@@ -6427,7 +7570,7 @@ impl eframe::App for ColkeApp {
                                             if upd.force_update {
                                                 tr(lang, "UPDATE WAJIB", "REQUIRED UPDATE")
                                             } else {
-                                                "UPDATE TERSEDIA"
+                                                tr(lang, "UPDATE TERSEDIA", "UPDATE AVAILABLE")
                                             },
                                             banner_fg,
                                             c.bg_card,
@@ -6502,7 +7645,7 @@ impl eframe::App for ColkeApp {
                                                     !busy,
                                                     egui::Button::new(tr(
                                                         lang,
-                                                        "Download",
+                                                        "Unduh",
                                                         "Download",
                                                     )),
                                                 )
@@ -6600,6 +7743,7 @@ impl eframe::App for ColkeApp {
             self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
             self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
             self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
+            self.render_smart_clean_modal(ui.ctx(), scope.with("modal_smart_clean_bg"));
             kpi_view::render_kpi_modal(self, ui.ctx(), scope.with("modal_kpi_bg"));
             self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
         }
@@ -6778,6 +7922,11 @@ fn is_expected_wireless_network_error(err: &str) -> bool {
         || low.contains("failed to connect to")
         || low.contains("cannot connect to")
         || low.contains("failed to pair")
+        || low.contains("failed to authenticate")
+        || low.contains("bad port number")
+        || low.contains("invalid port")
+        || low.contains("tidak valid")
+        || low.contains("kode pairing")
 }
 
 fn toggle_experimental_state(unlocked: bool, current_tab: ActiveTab) -> (bool, ActiveTab) {

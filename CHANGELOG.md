@@ -2,6 +2,33 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.7.1] - 2026-12-30
+
+### Added
+- **1-Click Smart Clean & Boost (`src/ui/device_view.rs`, `src/app.rs`)**:
+  - Dedicated 1-click optimization strip on the **Device** tab with a customizable checklist modal: auto-matched safe debloat preset + `pm trim-caches` + `am kill-all` RAM boost + `0.5x` Snappy Animation Boost + optional AdGuard Private DNS — fully Dry-Run compatible and recorded directly into the **"Anda Menang Banyak!!" Victory KPI** dashboard.
+- **Batch APK Sideload Installer & App APK Extractor (`src/ui/tools_view.rs`, `src/adb.rs`)**:
+  - New 8th sub-tab **Tools → `Install APK` / `APK Sideload`** with drag-and-drop & native multi-file picker supporting `.apk` plus **Split APK bundles (`.apks` / `.xapk` / `.zip`)** via `adb install-multiple` (`-r`, `-g`, `-d`), ideal for sideloading navigation & media apps onto **Car Head Units** and **Android TV / STB** boxes.
+  - Built-in **1-Click App APK Extractor** to pull installed base + split APKs directly to `Downloads/ColkeApp-Extracted-APKs/`.
+- **Android TV / STB Debloat Presets & Core Hardware Guard (`src/presets.rs`, `src/ui/presets_view.rs`)**:
+  - Added 2 curated presets: **`Android TV / STB Safe Clean (HG680-P / B860H / Mi Box)`** and **`Android TV / STB — Ultra-Light RAM Saver (1–2 GB RAM)`**, alongside hard-locked `Critical` guards protecting `tvlauncher`, `launcherx`, `tv.settings`, `com.droidlogic.*`, and `com.amlogic.*` (HDMI/CEC/Remote).
+- **Wi-Fi ADB Auto-Discovery (`adb mdns services`) & Smart Input Validation (`src/adb.rs`, `src/app.rs`)**:
+  - Wireless ADB modal now automatically discovers nearby Android 11–16 Wireless Debugging endpoints via mDNS with 1-click **Connect** / **Fill Pair**, defaults bare LAN IPs to `:5555`, and warns live when a 6-digit Pairing Code is accidentally entered in the Port field (resolving Metri Issue `#12`).
+- **3-Track Interactive Guide (`Panduan` / `Guide`) Studio (`src/ui/help_view.rs`)**:
+  - Upgraded the onboarding guide into 3 clean interactive tracks (**Debloat HP & Tablet**, **Proses Flashing STB Armbian** complete with official Ophub `.img.gz` download links & SoC filename patterns, and **Debloat Car Head Unit**) synced live with the left hardware preview stage.
+
+### Fixed
+- **Device Admin / Financing / Knox Security Lock Protection (`src/presets.rs`, `src/adb.rs`, Metri Issues `#3` & `#18`)**:
+  - Hard-locked OS/Device-Owner protected packages (`com.payjoy.*`, `com.samsung.android.fmm`, `com.sec.enterprise.knox.*`, `com.samsung.android.kgclient`, `com.trustonic.*`, `com.google.android.apps.work.clouddpc`) as `Critical` and removed system-locked `com.android.providers.partnerbookmarks` from universal presets.
+  - `restore_record` now verifies whether a package is already active on User 0 before reporting a restore failure.
+- **HyperOS 2 / ColorOS 17 / One UI False-Positive MDM Warning (`src/adb.rs`, Metri Issue `#5`)**:
+  - Refined `detect_mdm_policy()` to ignore empty/null `Profile Owner (User 0): null` placeholders and classify Xiaomi Dual Apps / XSpace (`User 999`) as non-blocking secondary profiles.
+- **Tools Auto-Scan Guard on Unauthorized Devices (`src/ui/tools_view.rs`, Metri Issue `#17`)**:
+  - Auto-scans in **Tools** now execute strictly when `connection_state == Device`, displaying a clear RSA authorization prompt while `Unauthorized`.
+
+### Improved
+- **Full Bilingual Consistency Audit (ID & EN)** across top navigation, status bar, console drawer, all 8 Tools sub-tabs, modals, badges, toasts, and `models.rs` labels — eliminating mixed-language labels while keeping universal technical terms clean.
+
 ## [1.7.0] - 2026-12-30
 
 ### Added

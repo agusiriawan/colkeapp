@@ -100,17 +100,17 @@ impl CompatibilityStatus {
         match self {
             Self::Supported => tr(
                 lang,
-                "SUPPORTED — Siap Debloat Penuh",
+                "DIDUKUNG — Siap Debloat Penuh",
                 "SUPPORTED — Ready for Full Debloat",
             ),
             Self::Partial => tr(
                 lang,
-                "PARTIAL — Support dengan Catatan",
+                "SEBAGIAN — Didukung dengan Catatan",
                 "PARTIAL — Supported with Notes",
             ),
             Self::Unsupported => tr(
                 lang,
-                "NOT READY — Belum Support / Terblokir",
+                "BELUM SIAP — Belum Didukung / Terblokir",
                 "NOT READY — Not Ready / Blocked",
             ),
         }
@@ -444,8 +444,8 @@ impl SafetyTier {
             Self::Safe => tr(lang, "Aman", "Safe"),
             Self::Recommended => tr(lang, "Disarankan", "Recommended"),
             Self::Caution => tr(lang, "Hati-hati", "Caution"),
-            Self::Unknown => tr(lang, "User / Lainnya", "User / Other"),
-            Self::Critical => tr(lang, "Kritis (Blokir)", "Critical (Locked)"),
+            Self::Unknown => tr(lang, "Pengguna / Lainnya", "User / Other"),
+            Self::Critical => tr(lang, "Kritis (Terkunci)", "Critical (Locked)"),
         }
     }
 
@@ -471,14 +471,14 @@ impl PackageCategory {
     pub fn label(self, lang: Language) -> &'static str {
         match self {
             Self::Game => "Game",
-            Self::AdsAndTelemetry => tr(lang, "Iklan & Telemetry", "Ads & Telemetry"),
-            Self::StoreAndAutoInstall => tr(lang, "Store / Auto-Install", "Store / Auto-Install"),
+            Self::AdsAndTelemetry => tr(lang, "Iklan & Telemetri", "Ads & Telemetry"),
+            Self::StoreAndAutoInstall => tr(lang, "Toko / Auto-Install", "Store / Auto-Install"),
             Self::OemBloat => "OEM Bloat",
-            Self::PartnerBloat => tr(lang, "Partner Preinstall", "Partner Preinstall"),
+            Self::PartnerBloat => tr(lang, "Bawaan Partner", "Partner Preinstall"),
             Self::GoogleOptional => tr(lang, "Google Opsional", "Google Optional"),
             Self::MicrosoftOptional => tr(lang, "Microsoft Opsional", "Microsoft Optional"),
             Self::SystemCore => tr(lang, "Sistem Inti", "Core System"),
-            Self::UserApp => tr(lang, "Aplikasi User", "User App"),
+            Self::UserApp => tr(lang, "Aplikasi Pengguna", "User App"),
         }
     }
 }

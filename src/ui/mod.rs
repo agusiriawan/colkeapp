@@ -262,11 +262,19 @@ pub fn compat_colors(c: &ThemeColors, status: CompatibilityStatus) -> (Color32, 
     }
 }
 
-pub fn check_colors(c: &ThemeColors, level: CheckLevel) -> (&'static str, Color32, Color32) {
+pub fn check_colors(
+    c: &ThemeColors,
+    level: CheckLevel,
+    lang: Language,
+) -> (&'static str, Color32, Color32) {
     match level {
-        CheckLevel::Pass => ("PASS", c.green, c.green_bg),
-        CheckLevel::Warn => ("WARN", c.amber, c.amber_bg),
-        CheckLevel::Fail => ("FAIL", c.red, c.red_bg),
+        CheckLevel::Pass => (crate::i18n::tr(lang, "LULUS", "PASS"), c.green, c.green_bg),
+        CheckLevel::Warn => (
+            crate::i18n::tr(lang, "PERINGATAN", "WARN"),
+            c.amber,
+            c.amber_bg,
+        ),
+        CheckLevel::Fail => (crate::i18n::tr(lang, "GAGAL", "FAIL"), c.red, c.red_bg),
         CheckLevel::Info => ("INFO", c.blue, c.blue_bg),
     }
 }

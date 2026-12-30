@@ -418,7 +418,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             // Row 1: Header + live hotplug badge + collapse toggle
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("QUICK DEBLOAT WIZARD")
+                    RichText::new(tr(lang, "PANDUAN DEBLOAT CEPAT", "QUICK DEBLOAT WIZARD"))
                         .size(11.0)
                         .strong()
                         .color(c.accent),
@@ -780,7 +780,12 @@ fn render_quick_debloat_launchpad(
         ));
 
         if app.settings.auto_backup_apk {
-            badge(ui, "APK Backup ON", c.green, c.green_bg);
+            badge(
+                ui,
+                tr(lang, "Backup APK Aktif", "APK Backup ON"),
+                c.green,
+                c.green_bg,
+            );
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -791,7 +796,8 @@ fn render_quick_debloat_launchpad(
                 format!("{} ({match_count})", tr(lang, "Simulasi", "Simulate"))
             } else {
                 format!(
-                    "Quick Debloat ({match_count} {})",
+                    "{} ({match_count} {})",
+                    tr(lang, "Debloat Cepat", "Quick Debloat"),
                     tr(lang, "paket", "pkgs")
                 )
             };

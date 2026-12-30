@@ -154,6 +154,38 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.7.1",
+        date: "2026-12-30",
+        headline_id: "1-Click Smart Clean, Batch APK Sideload/Extractor, Wi-Fi mDNS, Panduan 3-Track & Penyelarasan Bahasa ID/EN",
+        headline_en: "1-Click Smart Clean, Batch APK Sideload/Extractor, Wi-Fi mDNS, 3-Track Guide & Full ID/EN Polish",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**1-Click Smart Clean & Boost**: tombol sapu bersih aman di tab **Perangkat** yang menggabungkan preset debloat otomatis, `pm trim-caches`, optimasi RAM `am kill-all`, Boost Animasi `0.5x`, dan opsi Private DNS AdGuard — lengkap dengan Dry Run & pencatatan ke Victory KPI.",
+                text_en: "**1-Click Smart Clean & Boost**: safe 1-click optimization strip on the **Device** tab combining auto-matched preset debloat, `pm trim-caches`, `am kill-all` RAM boost, `0.5x` Snappy Animation Boost, and optional AdGuard Private DNS with full Victory KPI tracking.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Batch APK Sideload & App Extractor** (tab **Alat → Install APK**): mendukung drag-and-drop & multi-pilih `.apk`, **Split APK (`.apks` / `.xapk` / `.zip`)**, serta 1-klik ekstrak APK dari perangkat ke komputer (mantap untuk Car Head Unit & STB Android TV).",
+                text_en: "**Batch APK Sideload & App Extractor** (**Tools → APK Sideload**): supports drag-and-drop & multi-file `.apk`, **Split APK bundles (`.apks` / `.xapk` / `.zip`)**, plus 1-click APK extraction to PC (ideal for Car Head Units & Android TV/STB).",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Wi-Fi ADB Auto-Discovery (`mDNS`)** + validasi port pintar (mencegah salah ketik Kode Pairing 6 digit ke kolom Port), **2 Preset Debloat Android TV / STB**, serta **Panduan 3-Track** (Debloat HP/Tablet, Proses Flashing STB + link resmi `.img.gz` Ophub, & Debloat Car Head Unit).",
+                text_en: "**Wi-Fi ADB Auto-Discovery (`mDNS`)** + smart port validation, **2 Android TV / STB Debloat Presets** with TV/HDMI hardware locks, and a **3-Track Interactive Guide** (Phone/Tablet Debloat, STB Armbian Flashing with official Ophub `.img.gz` links, and Car Head Unit Debloat).",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "Perbaikan 5 issue telemetri live: kunci `Critical` paket Device Admin/Financing/Knox (`PayJoy`, `Samsung FMM`, `Knox Cloud MDM`), perbaikan false-positive MDM di HyperOS 2 / ColorOS 17, guard auto-scan Tools saat `Unauthorized`, dan penyelarasan penuh konsistensi bahasa **ID & EN** di seluruh aplikasi.",
+                text_en: "Resolved 5 live telemetry issues: `Critical` locks for Device Admin/Financing/Knox packages (`PayJoy`, `Samsung FMM`, `Knox Cloud MDM`), HyperOS 2 / ColorOS 17 false-positive MDM fix, Tools auto-scan guard while `Unauthorized`, and full **ID / EN** UI consistency polish.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.7.0",
         date: "2026-12-30",
         headline_id: "Debloater Car Head Unit, Menu Help/Panduan, Visual Adaptif HP/Tablet/STB/Head Unit & Opsi Force Update",
@@ -791,7 +823,12 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                         c.red_bg,
                                     );
                                 } else {
-                                    badge(ui, "UPDATE TERSEDIA", c.amber, c.amber_bg);
+                                    badge(
+                                        ui,
+                                        tr(lang, "UPDATE TERSEDIA", "UPDATE AVAILABLE"),
+                                        c.amber,
+                                        c.amber_bg,
+                                    );
                                 }
                                 ui.label(
                                     RichText::new(format!(
@@ -940,7 +977,12 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if active {
-                                        badge(ui, "METRI AKTIF", c.green, c.green_bg);
+                                        badge(
+                                            ui,
+                                            tr(lang, "METRI AKTIF", "METRI ACTIVE"),
+                                            c.green,
+                                            c.green_bg,
+                                        );
                                     } else if !configured {
                                         badge(ui, "DEV BUILD (NO KEY)", c.muted, c.bg_card_alt);
                                     } else {
@@ -1332,8 +1374,18 @@ fn render_changelog(ui: &mut Ui, c: &ThemeColors, lang: Language) {
                         ui.add_space(4.0);
                         ui.vertical(|ui| {
                             ui.horizontal_wrapped(|ui| {
-                                badge(ui, "COMING SOON", c.amber, c.bg_card);
-                                badge(ui, "EXPERIMENTAL", c.text_secondary, c.bg_card);
+                                badge(
+                                    ui,
+                                    tr(lang, "SEGERA HADIR", "COMING SOON"),
+                                    c.amber,
+                                    c.bg_card,
+                                );
+                                badge(
+                                    ui,
+                                    tr(lang, "EKSPERIMENTAL", "EXPERIMENTAL"),
+                                    c.text_secondary,
+                                    c.bg_card,
+                                );
                                 ui.label(
                                     RichText::new(tr(
                                         lang,
@@ -1370,7 +1422,12 @@ fn render_changelog(ui: &mut Ui, c: &ThemeColors, lang: Language) {
                             if idx == 0 { c.green_bg } else { c.blue_bg },
                         );
                         if idx == 0 {
-                            badge(ui, "CURRENT", c.green, c.green_bg);
+                            badge(
+                                ui,
+                                tr(lang, "TERPASANG", "CURRENT"),
+                                c.green,
+                                c.green_bg,
+                            );
                         }
                         ui.label(
                             RichText::new(tr(lang, rel.headline_id, rel.headline_en))

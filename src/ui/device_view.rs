@@ -21,9 +21,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             if let Some(info) = app.active_device_info.clone() {
                 // Connected Section Header (matching studio kicker aesthetic)
                 let (pill_lbl, pill_col) = match info.connection_state {
-                    AdbConnectionState::Device => ("CONNECTED", c.green),
-                    AdbConnectionState::Unauthorized => ("AUTHORIZE", c.amber),
-                    _ => ("OFFLINE", c.red),
+                    AdbConnectionState::Device => (tr(lang, "TERHUBUNG", "CONNECTED"), c.green),
+                    AdbConnectionState::Unauthorized => {
+                        (tr(lang, "OTORISASI", "AUTHORIZE"), c.amber)
+                    }
+                    _ => (tr(lang, "TERPUTUS", "OFFLINE"), c.red),
                 };
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -109,6 +111,103 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 ui.add_space(12.0);
                 kpi_view::render_victory_banner(app, ui, true);
 
+                // Compact 1-Click Smart Clean & Boost Studio Strip (when authorized)
+                if info.connection_state == AdbConnectionState::Device {
+                    let rec_smart = app.recommended_smart_clean_preset();
+                    let smart_sub = if let Some((ref pname, ref pkgs, bytes)) = rec_smart {
+                        format!(
+                            "{}: {} ({} paket • ~{}) + Trim Cache + RAM + Animasi 0.5x dalam 1 klik.",
+                            tr(lang, "Preset otomatis", "Auto preset"),
+                            pname,
+                            pkgs.len(),
+                            format_bytes(bytes)
+                        )
+                    } else {
+                        tr(
+                            lang,
+                            "Perangkat sudah bersih dari bloat preset — jalankan Trim Cache + RAM + Animasi 0.5x dalam 1 klik.",
+                            "Preset bloat already clean — run Trim Cache + RAM + 0.5x Animation Boost in 1 click.",
+                        )
+                        .to_string()
+                    };
+                    Frame::new()
+                        .fill(c.bg_card)
+                        .stroke(Stroke::new(1.1, c.green_border))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(13, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                tool_icon(
+                                    ui,
+                                    ToolIconKind::Bolt,
+                                    32.0,
+                                    c.green,
+                                    c.green_bg,
+                                    true,
+                                );
+                                ui.vertical(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(tr(
+                                                lang,
+                                                "1-Click Smart Clean & Boost",
+                                                "1-Click Smart Clean & Boost",
+                                            ))
+                                            .size(13.8)
+                                            .strong()
+                                            .color(c.text),
+                                        );
+                                        badge(
+                                            ui,
+                                            tr(lang, "NON-ROOT · AMAN", "NON-ROOT · SAFE"),
+                                            c.green,
+                                            c.green_bg,
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(smart_sub)
+                                            .size(11.3)
+                                            .color(c.text_secondary),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if primary_button(
+                                            ui,
+                                            &c,
+                                            tr(
+                                                lang,
+                                                "Smart Clean (1-Klik)",
+                                                "Smart Clean (1-Click)",
+                                            ),
+                                            !app.is_busy(),
+                                            c.green,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.smart_clean_last_report = None;
+                                            app.show_smart_clean_modal = true;
+                                        }
+                                        if ui
+                                            .button(tr(lang, "Install APK", "APK Sideload"))
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Pasang file .apk / .apks / .xapk atau ekstrak APK dari perangkat",
+                                                "Sideload .apk / .apks / .xapk files or extract APKs from device",
+                                            ))
+                                            .clicked()
+                                        {
+                                            app.tools_subtab = ToolsSubTab::ApkManager;
+                                            app.active_tab = ActiveTab::Tools;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
+
                 let active_pkg_count = app.packages.iter().filter(|p| p.is_installed_u0).count();
                 let game_pkgs: Vec<_> = app
                     .packages
@@ -141,9 +240,13 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                 let (compat_fg, compat_bg, _) = compat_colors(&c, info.compatibility);
                 let compat_short = match info.compatibility {
-                    crate::models::CompatibilityStatus::Supported => "SUPPORTED",
-                    crate::models::CompatibilityStatus::Partial => "PARTIAL",
-                    crate::models::CompatibilityStatus::Unsupported => "NOT READY",
+                    crate::models::CompatibilityStatus::Supported => {
+                        tr(lang, "DIDUKUNG", "SUPPORTED")
+                    }
+                    crate::models::CompatibilityStatus::Partial => tr(lang, "SEBAGIAN", "PARTIAL"),
+                    crate::models::CompatibilityStatus::Unsupported => {
+                        tr(lang, "BELUM SIAP", "NOT READY")
+                    }
                 };
 
                 let (disk_pill, disk_fg, disk_bg, disk_sub, disk_left, disk_prog) =
@@ -189,7 +292,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 ui.columns(4, |cols| {
                     let s1 = DeckCardSpec {
                         icon: ToolIconKind::ShieldCheck,
-                        title: tr(lang, "Support Debloat", "Debloat Support"),
+                        title: tr(lang, "Kesiapan Debloat", "Debloat Support"),
                         subtitle: &format!(
                             "Android {} • API {}",
                             info.android_version, info.sdk_int
@@ -199,9 +302,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         pill_text: compat_short.into(),
                         pill_fg: compat_fg,
                         pill_bg: compat_bg,
-                        metric_left: format!("{pass_n}/{total_checks} PASS"),
+                        metric_left: format!(
+                            "{pass_n}/{total_checks} {}",
+                            tr(lang, "LULUS", "PASS")
+                        ),
                         metric_right: if info.can_restore_existing {
-                            "1-Click Restore".into()
+                            tr(lang, "Pulihkan 1-Klik", "1-Click Restore").into()
                         } else {
                             "Non-Root".into()
                         },
@@ -546,7 +652,10 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                     |ui| {
                                         badge(
                                             ui,
-                                            &format!("{pass_n}/{total_checks} PASS"),
+                                            &format!(
+                                                "{pass_n}/{total_checks} {}",
+                                                tr(lang, "LULUS", "PASS")
+                                            ),
                                             c.green,
                                             c.green_bg,
                                         );
@@ -556,7 +665,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             ui.add_space(10.0);
 
                             for item in &info.checks {
-                                let (lbl, fg, bg) = check_colors(&c, item.level);
+                                let (lbl, fg, bg) = check_colors(&c, item.level, lang);
                                 let row = subtle_card_frame(&c).show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.add_space(4.0);
@@ -604,7 +713,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 section_kicker(
                     ui,
                     &c,
-                    tr(lang, "AUTO DETECT", "AUTO DETECT"),
+                    tr(lang, "DETEKSI OTOMATIS", "AUTO DETECT"),
                     tr(
                         lang,
                         "Deteksi USB Otomatis & Panduan Setup Perangkat",
@@ -638,7 +747,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             if busy {
                                 tr(lang, "Memindai...", "Scanning...")
                             } else {
-                                tr(lang, "Scan USB", "Scan USB")
+                                tr(lang, "Pindai USB", "Scan USB")
                             },
                             !busy,
                             c.accent_btn,
@@ -654,7 +763,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             && primary_button(
                                 ui,
                                 &c,
-                                tr(lang, "Download ADB", "Download ADB"),
+                                tr(lang, "Unduh ADB", "Download ADB"),
                                 !busy,
                                 c.amber,
                             )
@@ -667,7 +776,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(tr(lang, "Brand", "Brand"))
+                    RichText::new(tr(lang, "Merek / Jenis Perangkat", "Brand / Device Type"))
                         .size(12.0)
                         .strong()
                         .color(c.text_secondary),
@@ -708,7 +817,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_max_width(combo_w);
-                        ui.label(RichText::new("POPULAR").size(10.5).strong().color(c.muted));
+                        ui.label(
+                            RichText::new(tr(lang, "MEREK POPULER", "POPULAR BRANDS"))
+                                .size(10.5)
+                                .strong()
+                                .color(c.muted),
+                        );
                         ui.add_space(6.0);
 
                         for row in SetupBrand::POPULAR.chunks(4) {
@@ -730,10 +844,14 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("OTHER BRANDS")
-                                .size(10.5)
-                                .strong()
-                                .color(c.muted),
+                            RichText::new(tr(
+                                lang,
+                                "MEREK & JENIS PERANGKAT LAINNYA",
+                                "OTHER BRANDS & DEVICE TYPES",
+                            ))
+                            .size(10.5)
+                            .strong()
+                            .color(c.muted),
                         );
                         ui.add_space(6.0);
 
@@ -778,6 +896,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 .clicked()
                             {
                                 app.usb_guide_brand = app.setup_brand.to_usb_guide_brand();
+                                app.help_guide_track = crate::app::HelpGuideTrack::from_form_factor(
+                                    app.setup_brand.form_factor(),
+                                );
                                 app.active_tab = ActiveTab::Help;
                             }
                         });

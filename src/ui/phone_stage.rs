@@ -1198,7 +1198,7 @@ fn render_standby_screen(
     p.text(
         Pos2::new(screen.center().x + 6.0, status_y),
         Align2::CENTER_CENTER,
-        "STANDBY",
+        tr(lang, "SIAGA", "STANDBY"),
         FontId::proportional(11.5),
         dot_col,
     );

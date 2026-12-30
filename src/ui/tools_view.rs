@@ -1,9 +1,10 @@
-use crate::adb::reveal_in_file_manager;
+use crate::adb::{pick_local_apk_files, reveal_in_file_manager};
 use crate::app::{ColkeApp, MediaKindFilter, MediaSort, PendingMediaModal, ToolsSubTab};
 use crate::history::media_backups_dir;
 use crate::i18n::{Language, tr};
 use crate::models::{
-    MediaFileEntry, MediaKind, format_bytes, format_epoch_date, format_relative_age,
+    AdbConnectionState, MediaFileEntry, MediaKind, format_bytes, format_epoch_date,
+    format_relative_age,
 };
 use crate::ui::{
     ThemeColors, ToolIconKind, badge, card_frame, perf_views, primary_button, section_kicker,
@@ -20,8 +21,18 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let c = app.colors();
     let lang = app.settings.language;
 
-    // Fast automatic background scan on first visit to live Tools sub-tabs when device is connected
-    if app.active_device_info.is_some() && !app.is_busy() {
+    let device_authorized = app
+        .active_device_info
+        .as_ref()
+        .is_some_and(|d| d.connection_state == AdbConnectionState::Device);
+    let device_unauthorized = app
+        .active_device_info
+        .as_ref()
+        .is_some_and(|d| d.connection_state == AdbConnectionState::Unauthorized);
+
+    // Fast automatic background scan on first visit to live Tools sub-tabs ONLY when authorized
+    // (prevents Metri #17 `MEMORY_SCAN_FAILED: adb.exe: device unauthorized`).
+    if device_authorized && !app.is_busy() {
         match app.tools_subtab {
             ToolsSubTab::Boost if !app.tune_auto_scanned => {
                 app.tune_auto_scanned = true;
@@ -56,8 +67,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 "NON-ROOT",
                 tr(
                     lang,
-                    "Performance Suite & Maintenance Android",
-                    "Android Performance Suite & Maintenance",
+                    "Suite Performa, Pemeliharaan & Install APK",
+                    "Android Performance Suite, Maintenance & APK Sideload",
                 ),
                 c.accent_btn,
             );
@@ -65,8 +76,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Optimasi kecepatan UI, Private DNS, ART App Booster, App Hibernate, Thermal/CPU Health, Cache, RAM, Media & Deep Junk.",
-                    "UI speed tuning, Private DNS, ART App Booster, App Hibernate, Thermal/CPU Health, Cache, RAM, Media & Deep Junk.",
+                    "Optimasi kecepatan UI, Private DNS, ART Booster, Hibernasi, Suhu & CPU, Cache, Memori RAM, Media, Sampah Dalam & Install/Ekstrak APK.",
+                    "UI speed tuning, Private DNS, ART Booster, Hibernate, Thermal & CPU, Cache, Memory, Media, Deep Junk & APK Sideload/Extractor.",
                 ))
                 .size(12.0)
                 .color(c.muted),
@@ -76,12 +87,42 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     ui.add_space(10.0);
 
-    // Compact 7-Tool Studio Navigation Strip (clean, proportional, zero wasted height!)
+    // Compact 8-Tool Studio Navigation Strip (clean, proportional, zero wasted height!)
     render_tools_studio_bar(app, ui, &c, lang);
 
     ui.add_space(12.0);
 
-    if app.active_device_info.is_none() {
+    if device_unauthorized {
+        card_frame(&c).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                tool_icon(ui, ToolIconKind::ShieldCheck, 40.0, c.amber, c.amber_bg, true);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Perangkat Menunggu Otorisasi RSA (UNAUTHORIZED)",
+                            "Device Waiting for RSA Authorization (UNAUTHORIZED)",
+                        ))
+                        .size(14.5)
+                        .strong(),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Buka layar perangkat Android Anda -> centang 'Always allow' lalu tekan ALLOW / IZINKAN untuk mengaktifkan seluruh 8 utilitas Tools.",
+                            "Unlock your Android screen -> check 'Always allow' and tap ALLOW to unlock all 8 Tools utilities.",
+                        ))
+                        .size(12.0)
+                        .color(c.text_secondary),
+                    );
+                });
+            });
+        });
+        return;
+    }
+
+    if !device_authorized {
         card_frame(&c).show(ui, |ui| {
             ui.horizontal(|ui| {
                 tool_icon(ui, ToolIconKind::Bolt, 40.0, c.muted, c.bg_card_alt, false);
@@ -99,8 +140,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Colok kabel USB atau sambungkan Wi-Fi ADB untuk mengaktifkan seluruh 7 utilitas performa & pembersihan.",
-                            "Plug USB cable or connect Wi-Fi ADB to unlock all 7 performance & maintenance utilities.",
+                            "Colok kabel USB atau sambungkan Wi-Fi ADB untuk mengaktifkan seluruh 8 utilitas performa, pembersihan & APK Sideload.",
+                            "Plug USB cable or connect Wi-Fi ADB to unlock all 8 performance, maintenance & APK Sideload utilities.",
                         ))
                         .size(12.0)
                         .color(c.text_secondary),
@@ -119,6 +160,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         ToolsSubTab::Memory => render_memory_cleaner(app, ui, &c, lang),
         ToolsSubTab::Media => render_media_cleaner(app, ui, &c, lang),
         ToolsSubTab::Junk => perf_views::render_deep_junk(app, ui, &c, lang),
+        ToolsSubTab::ApkManager => render_apk_manager(app, ui, &c, lang),
     }
 }
 
@@ -168,27 +210,45 @@ fn render_tools_studio_bar(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lan
         .junk_report
         .as_ref()
         .map(|r| format_bytes(r.total_bytes))
-        .unwrap_or_else(|| "APK".into());
+        .unwrap_or_else(|| "JUNK".into());
+    let apk_pill = if !app.apk_queue.is_empty() {
+        format!("{}", app.apk_queue.len())
+    } else {
+        "APK".into()
+    };
 
     let tabs: &[(ToolsSubTab, &str, &str)] = &[
         (
             ToolsSubTab::Boost,
-            tr(lang, "Quick Boost", "Quick Boost"),
+            tr(lang, "Boost Cepat", "Quick Boost"),
             &boost_pill,
         ),
-        (ToolsSubTab::Hibernate, "Hibernate", &hib_pill),
+        (
+            ToolsSubTab::Hibernate,
+            tr(lang, "Hibernasi", "Hibernate"),
+            &hib_pill,
+        ),
         (
             ToolsSubTab::Health,
-            tr(lang, "Suhu & CPU", "Health"),
+            tr(lang, "Suhu & CPU", "Thermal & CPU"),
             &health_pill,
         ),
         (ToolsSubTab::Cache, "Cache", &cache_pill),
-        (ToolsSubTab::Memory, "Memory", &mem_pill),
+        (
+            ToolsSubTab::Memory,
+            tr(lang, "Memori RAM", "Memory"),
+            &mem_pill,
+        ),
         (ToolsSubTab::Media, "Media", &media_pill),
         (
             ToolsSubTab::Junk,
-            tr(lang, "Deep Junk", "Deep Junk"),
+            tr(lang, "Sampah Dalam", "Deep Junk"),
             &junk_pill,
+        ),
+        (
+            ToolsSubTab::ApkManager,
+            tr(lang, "Install APK", "APK Sideload"),
+            &apk_pill,
         ),
     ];
 
@@ -1655,5 +1715,414 @@ fn render_media_cleaner(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
 
     if let Some(rp) = preview_path {
         app.trigger_preview_media(rp);
+    }
+}
+
+// ============================================================================
+// 8. APK SIDELOAD INSTALLER & APP APK EXTRACTOR (HP / TABLET / STB / CAR HU)
+// ============================================================================
+
+fn render_apk_manager(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
+    let busy = app.is_busy();
+
+    // Accept drag-and-drop .apk / .apks / .xapk / .zip files onto the ColkeApp window
+    let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+    for f in dropped {
+        let path = f.path().to_path_buf();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if matches!(ext.as_str(), "apk" | "apks" | "xapk" | "zip") && !app.apk_queue.contains(&path)
+        {
+            app.apk_queue.push(path);
+        }
+    }
+
+    let mut do_pick_files = false;
+    let mut do_clear_queue = false;
+    let mut do_install = false;
+    let mut remove_idx: Option<usize> = None;
+    let mut extract_pkg: Option<String> = None;
+    let mut open_last_extract = false;
+
+    egui::ScrollArea::vertical()
+        .id_salt("tools_apk_manager_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Card 1: Batch APK / Split-APK Sideload Installer
+            card_frame(c).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    tool_icon(ui, ToolIconKind::BackupZip, 36.0, c.green, c.green_bg, true);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Batch Install APK (.apk / .apks / .xapk)",
+                                    "Batch APK Sideload Installer (.apk / .apks / .xapk)",
+                                ))
+                                .size(15.0)
+                                .strong()
+                                .color(c.text),
+                            );
+                            badge(
+                                ui,
+                                tr(lang, "HP · TABLET · STB · CAR HU", "PHONE · TABLET · STB · CAR HU"),
+                                c.blue,
+                                c.blue_bg,
+                            );
+                            badge(
+                                ui,
+                                tr(lang, "DUKUNG SPLIT APK", "SPLIT APK READY"),
+                                c.green,
+                                c.green_bg,
+                            );
+                        });
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Pasang aplikasi langsung dari komputer (tarik & lepas / drag-and-drop file ke jendela ini) — ideal untuk pasang Waze, Spotify, VLC, SmartTube & peta offline di Car Head Unit atau STB tanpa Play Store.",
+                                "Install apps directly from your computer (or drag-and-drop files onto this window) — ideal for sideloading Waze, Spotify, VLC, SmartTube & offline maps onto Car Head Units or STBs.",
+                            ))
+                            .size(11.5)
+                            .color(c.text_secondary),
+                        );
+                    });
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary_button(
+                        ui,
+                        c,
+                        tr(lang, "+ Pilih File APK / XAPK...", "+ Select APK / XAPK Files..."),
+                        !busy,
+                        c.accent_btn,
+                    )
+                    .clicked()
+                    {
+                        do_pick_files = true;
+                    }
+                    if !app.apk_queue.is_empty()
+                        && ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(tr(lang, "Kosongkan Antrean", "Clear Queue")),
+                            )
+                            .clicked()
+                    {
+                        do_clear_queue = true;
+                    }
+
+                    ui.separator();
+                    ui.checkbox(
+                        &mut app.apk_install_opts.replace,
+                        tr(lang, "Timpa versi lama (-r)", "Replace (-r)"),
+                    );
+                    ui.checkbox(
+                        &mut app.apk_install_opts.grant_permissions,
+                        tr(lang, "Beri izin runtime (-g)", "Grant perms (-g)"),
+                    );
+                    ui.checkbox(
+                        &mut app.apk_install_opts.allow_downgrade,
+                        tr(lang, "Izinkan downgrade (-d)", "Downgrade (-d)"),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let qlen = app.apk_queue.len();
+                        let btn_lbl = if qlen > 0 {
+                            format!(
+                                "{} ({qlen})",
+                                tr(lang, "Pasang ke Perangkat", "Install to Device")
+                            )
+                        } else {
+                            tr(lang, "Pasang ke Perangkat", "Install to Device").to_string()
+                        };
+                        if primary_button(ui, c, &btn_lbl, !busy && qlen > 0, c.green).clicked() {
+                            do_install = true;
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+                if app.apk_queue.is_empty() {
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.border_strong))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(14, 16))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Drag & drop file .apk / .apks / .xapk ke sini, atau klik '+ Pilih File APK / XAPK...'",
+                                        "Drag & drop .apk / .apks / .xapk files here, or click '+ Select APK / XAPK Files...'",
+                                    ))
+                                    .size(12.0)
+                                    .color(c.muted),
+                                );
+                            });
+                        });
+                } else {
+                    for (idx, path) in app.apk_queue.iter().enumerate() {
+                        let fname = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("app.apk");
+                        let size_txt = std::fs::metadata(path)
+                            .map(|m| format_bytes(m.len()))
+                            .unwrap_or_else(|_| "?".into());
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("apk")
+                            .to_uppercase();
+                        subtle_card_frame(c).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                badge(ui, &ext, c.green, c.green_bg);
+                                ui.label(RichText::new(fname).strong().size(12.0).color(c.text));
+                                ui.label(
+                                    RichText::new(size_txt)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(c.muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("✕").clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+
+                if !app.apk_install_results.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(tr(lang, "Hasil Sideload Terakhir:", "Last Sideload Results:"))
+                            .size(11.8)
+                            .strong()
+                            .color(c.text_secondary),
+                    );
+                    ui.add_space(4.0);
+                    for res in &app.apk_install_results {
+                        subtle_card_frame(c).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if res.success {
+                                    badge(ui, tr(lang, "SUKSES", "SUCCESS"), c.green, c.green_bg);
+                                } else {
+                                    badge(ui, tr(lang, "GAGAL", "FAILED"), c.red, c.red_bg);
+                                }
+                                ui.label(RichText::new(&res.file_name).strong().size(11.8))
+                                    .on_hover_text(&res.source_path);
+                                if res.split_count > 1 {
+                                    badge(
+                                        ui,
+                                        &format!("{} split", res.split_count),
+                                        c.blue,
+                                        c.blue_bg,
+                                    );
+                                }
+                                ui.label(
+                                    RichText::new(&res.detail)
+                                        .monospace()
+                                        .size(10.8)
+                                        .color(c.text_secondary),
+                                );
+                            });
+                        });
+                        ui.add_space(3.0);
+                    }
+                }
+            });
+
+            ui.add_space(12.0);
+
+            // Card 2: 1-Click App APK Extractor (Pull APK from Android -> PC)
+            card_frame(c).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    tool_icon(ui, ToolIconKind::Boxes, 32.0, c.blue, c.blue_bg, true);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "App APK Extractor (Tarik APK dari Perangkat ke Komputer)",
+                                "App APK Extractor (Pull APKs from Device to PC)",
+                            ))
+                            .size(14.6)
+                            .strong()
+                            .color(c.text),
+                        );
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Backup atau salin aplikasi terpasang (termasuk Split APK) dari HP ke folder Downloads/ColkeApp-Extracted-APKs — siap dipasang ke HP lain, STB, atau Car Head Unit.",
+                                "Extract installed apps (including split APKs) to Downloads/ColkeApp-Extracted-APKs — ready to sideload onto another phone, STB, or Car Head Unit.",
+                            ))
+                            .size(11.4)
+                            .color(c.text_secondary),
+                        );
+                    });
+                    if app.apk_last_extract_dir.is_some() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(tr(lang, "Buka Folder Hasil Ekstrak", "Open Extracted Folder"))
+                                .clicked()
+                            {
+                                open_last_extract = true;
+                            }
+                        });
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.apk_extract_search)
+                            .desired_width(280.0)
+                            .hint_text(tr(
+                                lang,
+                                "Cari nama aplikasi / package ID...",
+                                "Search app name or package ID...",
+                            )),
+                    );
+                    ui.checkbox(
+                        &mut app.apk_extract_include_system,
+                        tr(lang, "Sertakan aplikasi sistem", "Include system apps"),
+                    );
+                });
+
+                ui.add_space(8.0);
+                let q = app.apk_extract_search.trim().to_lowercase();
+                let mut rows: Vec<(String, String, u64, bool)> = app
+                    .packages
+                    .iter()
+                    .filter(|p| {
+                        p.is_installed_u0
+                            && !p.is_overlay_or_apex()
+                            && (app.apk_extract_include_system || !p.is_system)
+                            && (q.is_empty()
+                                || p.package_name.to_lowercase().contains(&q)
+                                || p.display_label().to_lowercase().contains(&q))
+                    })
+                    .map(|p| {
+                        (
+                            p.package_name.clone(),
+                            p.display_label(),
+                            p.apk_size_bytes,
+                            p.is_system,
+                        )
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+                if rows.is_empty() {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Tidak ada paket yang cocok dengan pencarian.",
+                            "No matching packages found.",
+                        ))
+                        .size(11.6)
+                        .color(c.muted),
+                    );
+                } else {
+                    for (pkg, lbl, size_bytes, is_sys) in rows.into_iter().take(40) {
+                        subtle_card_frame(c).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&lbl).strong().size(12.0));
+                                        if is_sys {
+                                            badge(
+                                                ui,
+                                                tr(lang, "SISTEM", "SYSTEM"),
+                                                c.muted,
+                                                c.bg_card,
+                                            );
+                                        } else {
+                                            badge(
+                                                ui,
+                                                tr(lang, "PENGGUNA", "USER APP"),
+                                                c.green,
+                                                c.green_bg,
+                                            );
+                                        }
+                                        if size_bytes > 0 {
+                                            badge(
+                                                ui,
+                                                &format_bytes(size_bytes),
+                                                c.blue,
+                                                c.blue_bg,
+                                            );
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(&pkg)
+                                            .monospace()
+                                            .size(10.6)
+                                            .color(c.muted),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(tr(
+                                                    lang,
+                                                    "Ekstrak APK",
+                                                    "Extract APK",
+                                                ))
+                                                .small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            extract_pkg = Some(pkg);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+            });
+        });
+
+    if do_pick_files {
+        for p in pick_local_apk_files() {
+            if !app.apk_queue.contains(&p) {
+                app.apk_queue.push(p);
+            }
+        }
+    }
+    if let Some(idx) = remove_idx
+        && idx < app.apk_queue.len()
+    {
+        app.apk_queue.remove(idx);
+    }
+    if do_clear_queue {
+        app.apk_queue.clear();
+        app.apk_install_results.clear();
+    }
+    if do_install {
+        app.trigger_install_apk_queue();
+    }
+    if let Some(pkg) = extract_pkg {
+        app.trigger_extract_package_apk(pkg);
+    }
+    if open_last_extract && let Some(dir) = app.apk_last_extract_dir.as_ref() {
+        reveal_in_file_manager(dir, false);
     }
 }

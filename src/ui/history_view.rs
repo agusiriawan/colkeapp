@@ -21,7 +21,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new(tr(
                         lang,
-                        "History Perangkat & 1-Click Restore",
+                        "Riwayat Perangkat & Pulihkan 1-Klik",
                         "Device History & 1-Click Restore",
                     ))
                     .size(19.0)
@@ -29,7 +29,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 );
                 badge(
                     ui,
-                    tr(lang, "BACKUP PERMANEN", "PERSISTENT HISTORY"),
+                    tr(lang, "RIWAYAT PERMANEN", "PERSISTENT HISTORY"),
                     c.accent,
                     c.blue_bg,
                 );
@@ -37,7 +37,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Riwayat permanen setiap HP, Snapshot Diff (Sebelum vs Sekarang), backup .apk, serta export/import Full Backup (.zip).",
+                    "Riwayat permanen setiap perangkat, Snapshot Diff (Sebelum vs Sekarang), backup .apk, serta ekspor/impor Full Backup (.zip).",
                     "Permanent history of every device, Snapshot Diff (Before vs Now), .apk backups, and portable Full Backup (.zip).",
                 ))
                 .size(12.0)
@@ -46,7 +46,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button(tr(lang, "Buka Folder History", "Open History Folder"))
+                .button(tr(lang, "Buka Folder Riwayat", "Open History Folder"))
                 .clicked()
             {
                 let dir = history_dir();
@@ -54,7 +54,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 reveal_in_file_manager(&dir, false);
             }
             if ui
-                .button(tr(lang, "Import Backup (.zip)", "Import Backup (.zip)"))
+                .button(tr(lang, "Impor Backup (.zip)", "Import Backup (.zip)"))
                 .clicked()
             {
                 app.show_import_backup_bar = !app.show_import_backup_bar;
@@ -62,7 +62,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             if primary_button(
                 ui,
                 &c,
-                tr(lang, "Export Full Backup (.zip)", "Export Backup (.zip)"),
+                tr(lang, "Ekspor Full Backup (.zip)", "Export Full Backup (.zip)"),
                 true,
                 c.accent_btn,
             )
@@ -246,7 +246,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                                     .size(13.0),
                                                 );
                                                 if is_online {
-                                                    badge(ui, "LIVE", c.green, c.green_bg);
+                                                    badge(
+                                                        ui,
+                                                        tr(lang, "AKTIF", "LIVE"),
+                                                        c.green,
+                                                        c.green_bg,
+                                                    );
                                                 }
                                             });
                                             ui.label(
@@ -396,9 +401,19 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                             .strong(),
                                     );
                                     if is_online {
-                                        badge(ui, "ONLINE", c.green, c.green_bg);
+                                        badge(
+                                            ui,
+                                            tr(lang, "TERHUBUNG", "ONLINE"),
+                                            c.green,
+                                            c.green_bg,
+                                        );
                                     } else {
-                                        badge(ui, "OFFLINE", c.muted, c.bg_card_alt);
+                                        badge(
+                                            ui,
+                                            tr(lang, "LURING", "OFFLINE"),
+                                            c.muted,
+                                            c.bg_card_alt,
+                                        );
                                     }
                                 });
                                 ui.label(
@@ -684,7 +699,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 for p in newly_installed.iter().take(12) {
                                     subtle_card_frame(&c).show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            badge(ui, "+NEW", c.amber, c.amber_bg);
+                                            badge(
+                                                ui,
+                                                tr(lang, "+BARU", "+NEW"),
+                                                c.amber,
+                                                c.amber_bg,
+                                            );
                                             ui.label(
                                                 RichText::new(p.display_label()).strong().size(12.0),
                                             );
@@ -802,7 +822,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                                     c.bg_card,
                                                 );
                                                 if has_apk_backup {
-                                                    badge(ui, "APK Backup", c.green, c.green_bg);
+                                                    badge(
+                                                        ui,
+                                                        tr(lang, "Backup APK", "APK Backup"),
+                                                        c.green,
+                                                        c.green_bg,
+                                                    );
                                                 }
                                                 if rec.size_bytes > 0 {
                                                     badge(

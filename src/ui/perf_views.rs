@@ -657,7 +657,12 @@ pub fn render_hibernate(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(&item.label).strong().size(12.0));
                                         if item.is_heavy_candidate && !item.is_restricted {
-                                            badge(ui, "HEAVY", c.amber, c.amber_bg);
+                                            badge(
+                                                ui,
+                                                tr(lang, "BERAT", "HEAVY"),
+                                                c.amber,
+                                                c.amber_bg,
+                                            );
                                         }
                                     });
                                     ui.label(

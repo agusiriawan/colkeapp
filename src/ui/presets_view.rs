@@ -17,7 +17,15 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Quick Debloat Presets").size(19.0).strong());
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Preset Debloat Cepat",
+                        "Quick Debloat Presets",
+                    ))
+                    .size(19.0)
+                    .strong(),
+                );
                 badge(
                     ui,
                     tr(lang, "MULTI-BRAND • AMAN", "MULTI-BRAND • SAFE"),
@@ -28,22 +36,22 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Preset kurasi aman untuk Xiaomi, Infinix/Tecno, Samsung, Oppo/Realme, Vivo + berbagi JSON komunitas.",
-                    "Curated safe presets for Xiaomi, Infinix/Tecno, Samsung, Oppo/Realme, Vivo + JSON sharing.",
+                    "Preset kurasi aman untuk Xiaomi, Infinix/Tecno, Samsung, Oppo/Realme, Vivo, STB Android TV & Car Head Unit + JSON komunitas.",
+                    "Curated safe presets for Xiaomi, Infinix/Tecno, Samsung, Oppo/Realme, Vivo, Android TV/STB & Car Head Units + community JSON.",
                 ))
                 .size(12.0)
                 .color(c.muted),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(tr(lang, "Import JSON", "Import JSON")).clicked() {
+            if ui.button(tr(lang, "Impor JSON", "Import JSON")).clicked() {
                 app.show_import_preset_bar = !app.show_import_preset_bar;
             }
             if ui
                 .button(if app.wizard_expanded {
-                    tr(lang, "Tutup Wizard", "Hide Wizard")
+                    tr(lang, "Tutup Panduan Cepat", "Hide Wizard")
                 } else {
-                    "Quick Wizard"
+                    tr(lang, "Panduan Cepat", "Quick Wizard")
                 })
                 .clicked()
             {
@@ -82,7 +90,9 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             .hint_text("/path/to/colke_preset_xxx.json"),
                     );
                     let can_imp = !app.import_preset_path.trim().is_empty();
-                    if primary_button(ui, &c, "Import", can_imp, c.accent_btn).clicked() {
+                    if primary_button(ui, &c, tr(lang, "Impor", "Import"), can_imp, c.accent_btn)
+                        .clicked()
+                    {
                         app.import_preset_from_input();
                     }
                     if ui
@@ -178,7 +188,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ),
             accent: c.amber,
             icon_bg: c.amber_bg,
-            pill_text: format!("{custom_count} KUSTOM"),
+            pill_text: format!("{custom_count} {}", tr(lang, "KUSTOM", "CUSTOM")),
             pill_fg: c.amber,
             pill_bg: c.amber_bg,
             metric_left: "Format colkeapp-preset-v1".into(),
@@ -199,12 +209,23 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         .as_ref()
         .map(|d| d.os_flavor.brand_key().to_string())
         .unwrap_or_else(|| "all".to_string());
+    let is_stb = app
+        .active_device_info
+        .as_ref()
+        .is_some_and(|d| d.form_factor == crate::models::DeviceFormFactor::Stb);
+    let is_carhu = app
+        .active_device_info
+        .as_ref()
+        .is_some_and(|d| d.form_factor == crate::models::DeviceFormFactor::CarHeadUnit);
 
     let filtered: Vec<Preset> = all_presets
         .into_iter()
         .filter(|p| match app.preset_filter {
             PresetFilterMode::RecommendedForDevice => {
-                brand_key == "all" || p.matches_brand(&brand_key)
+                brand_key == "all"
+                    || p.matches_brand(&brand_key)
+                    || (is_stb && p.matches_brand("stb"))
+                    || (is_carhu && p.matches_brand("carhu"))
             }
             PresetFilterMode::All => true,
             PresetFilterMode::CustomOnly => p.is_custom,
@@ -462,10 +483,15 @@ fn render_preset_card(
             ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
                 if preset.is_custom {
-                    badge(ui, "CUSTOM", c.accent, c.blue_bg);
+                    badge(ui, tr(lang, "KUSTOM", "CUSTOM"), c.accent, c.blue_bg);
                 }
                 if preset.include_auto_detected_games {
-                    badge(ui, "+ Auto-Detect Game", c.amber, c.amber_bg);
+                    badge(
+                        ui,
+                        tr(lang, "+ Deteksi Game Otomatis", "+ Auto-Detect Games"),
+                        c.amber,
+                        c.amber_bg,
+                    );
                 }
                 for b in &preset.target_brands {
                     let lbl = if b == "all" {
