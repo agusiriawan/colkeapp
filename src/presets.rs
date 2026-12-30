@@ -589,13 +589,6 @@ const KNOWN_DB: &[RawMeta] = &[
         desc: "Pemantau durasi penggunaan layar Google.",
     },
     RawMeta {
-        pkg: "com.google.android.projection.gearhead",
-        label: "Android Auto",
-        cat: PackageCategory::GoogleOptional,
-        safety: SafetyTier::Caution,
-        desc: "Koneksi ke head unit mobil. Jangan hapus jika memakai Android Auto.",
-    },
-    RawMeta {
         pkg: "com.google.android.apps.tachyon",
         label: "Google Meet",
         cat: PackageCategory::GoogleOptional,
@@ -759,20 +752,354 @@ const KNOWN_DB: &[RawMeta] = &[
         safety: SafetyTier::Safe,
         desc: "Pencarian global dengan saran iklan & game.",
     },
+    // ==================== CAR HEAD UNIT CRITICAL HARDWARE SHIELD ====================
+    RawMeta {
+        pkg: "com.google.android.projection.gearhead",
+        label: "Android Auto",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan inti Android Auto — DIKUNCI agar koneksi Android Auto Head Unit tetap berjalan.",
+    },
+    RawMeta {
+        pkg: "com.zjinnova.zlink",
+        label: "ZLink (Apple CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge Apple CarPlay & Android Auto pada Head Unit mobil — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.zjinnova.zlink5",
+        label: "ZLink5 (Apple CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge Apple CarPlay & Android Auto (ZLink5) — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.carlink",
+        label: "CarLink (CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge Apple CarPlay & Android Auto pada Head Unit FYT/TS10 — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.carlink.carlink",
+        label: "CarLink 2.0 (CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge CarLink 2.0 CarPlay/Android Auto — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.tlink.tlink",
+        label: "TLink (CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge TLink Apple CarPlay & Android Auto — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.suding.speedplay",
+        label: "SpeedPlay (CarPlay / Android Auto)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge SpeedPlay Apple CarPlay & Android Auto — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "cn.manstep.phonemirrorBox",
+        label: "AutoKit (Carlinkit CarPlay/AA)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan dongle CarPlay/Android Auto AutoKit — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.abaltatech.wlclient",
+        label: "Pioneer WebLink Host",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Proyeksi layar & integrasi aplikasi Pioneer Head Unit — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.android.bluetooth",
+        label: "Bluetooth Core (Hands-Free & A2DP)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Stack Bluetooth panggilan bebas genggam & streaming audio — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.syu.ms",
+        label: "FYT/SYU Main MCU Service",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan inti MCU, CANBUS, kontrol kemudi (SWC), amplifier & tombol fisik Head Unit FYT — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.ts.MainUI",
+        label: "Topway TS10/TS18 MainUI & MCU Bridge",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Layanan inti Radio, Bluetooth, CANBUS, kontrol setir & kamera mundur Topway — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.tw.service",
+        label: "Topway MCU/CANBUS Service",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Bridge MCU, CANBUS & kontrol kemudi Head Unit — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.android.fmradio",
+        label: "FM Radio Tuner",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Aplikasi tuner Radio FM bawaan Head Unit — DILARANG dihapus.",
+    },
+    RawMeta {
+        pkg: "com.google.android.apps.maps",
+        label: "Google Maps (Navigasi GPS)",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Peta & navigasi GPS utama (termasuk peta offline) — DIKUNCI aman.",
+    },
+    RawMeta {
+        pkg: "com.waze",
+        label: "Waze GPS Navigation",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Aplikasi navigasi mobil Waze — DIKUNCI aman.",
+    },
+    RawMeta {
+        pkg: "com.nng.igoprimoisr.javaclient",
+        label: "iGO Offline GPS Navigation",
+        cat: PackageCategory::SystemCore,
+        safety: SafetyTier::Critical,
+        desc: "Peta navigasi GPS offline bawaan Head Unit — DIKUNCI aman.",
+    },
+    // ==================== CAR HEAD UNIT SAFE BLOATWARE ====================
+    RawMeta {
+        pkg: "com.tencent.android.qqdownloader",
+        label: "Tencent MyApp Store (China)",
+        cat: PackageCategory::StoreAndAutoInstall,
+        safety: SafetyTier::Recommended,
+        desc: "Toko aplikasi China bawaan Head Unit aftermarket yang memicu notifikasi/iklan.",
+    },
+    RawMeta {
+        pkg: "com.baidu.appsearch",
+        label: "Baidu App Store (China)",
+        cat: PackageCategory::StoreAndAutoInstall,
+        safety: SafetyTier::Recommended,
+        desc: "Toko aplikasi China bawaan Head Unit aftermarket.",
+    },
+    RawMeta {
+        pkg: "com.qihoo.appstore",
+        label: "360 Mobile Assistant (China)",
+        cat: PackageCategory::StoreAndAutoInstall,
+        safety: SafetyTier::Recommended,
+        desc: "Toko aplikasi & iklan China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.wandoujia.phoenix2",
+        label: "Wandoujia App Store (China)",
+        cat: PackageCategory::StoreAndAutoInstall,
+        safety: SafetyTier::Recommended,
+        desc: "Toko aplikasi China pra-instal pada Head Unit Android.",
+    },
+    RawMeta {
+        pkg: "com.autonavi.amapauto",
+        label: "AutoNavi / Gaode Map (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Peta mobil khusus daratan China (tidak dipakai di luar China; GPS & Google Maps/Waze/iGO tetap utuh).",
+    },
+    RawMeta {
+        pkg: "com.baidu.navi",
+        label: "Baidu Car Navigation (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Navigasi khusus China bawaan firmware Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.baidu.carlife",
+        label: "Baidu CarLife (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Proyeksi ponsel khusus China (Apple CarPlay & Android Auto tetap utuh).",
+    },
+    RawMeta {
+        pkg: "com.kugou.android.auto",
+        label: "KuGou Music Auto (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Streaming musik China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.kuwo.kwmusiccar",
+        label: "KuWo Music Car (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Aplikasi musik China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.ximalaya.ting.android.car",
+        label: "Ximalaya Car Audio (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Podcast/audiobook China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.tencent.qqmusiccar",
+        label: "QQ Music Car (China)",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Streaming musik China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.sogou.input",
+        label: "Sogou Chinese Keyboard",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Keyboard bahasa China bawaan Head Unit (pastikan Gboard/AOSP Keyboard tersedia).",
+    },
+    RawMeta {
+        pkg: "com.iflytek.inputmethod",
+        label: "iFlyTek Chinese Keyboard",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Keyboard China bawaan Head Unit.",
+    },
+    RawMeta {
+        pkg: "com.txznet.adapter",
+        label: "TXZ Chinese Voice Assistant",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Asisten suara China di latar belakang Head Unit (hemat RAM & CPU).",
+    },
+    RawMeta {
+        pkg: "com.aispeech.aios",
+        label: "AISpeech Chinese Voice",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Asisten suara berbahasa China bawaan firmware HU.",
+    },
+    RawMeta {
+        pkg: "com.topway.speech",
+        label: "Topway Chinese Voice",
+        cat: PackageCategory::OemBloat,
+        safety: SafetyTier::Safe,
+        desc: "Layanan perintah suara bawaan China yang boros RAM di background.",
+    },
 ];
 
-pub fn lookup_package_meta(package_name: &str) -> Option<KnownPackageMeta> {
-    KNOWN_DB
-        .iter()
-        .find(|m| m.pkg == package_name)
-        .map(|m| KnownPackageMeta {
-            package_name: m.pkg.to_string(),
-            label: m.label.to_string(),
-            category: m.cat,
-            safety: m.safety,
-            description: m.desc.to_string(),
+/// Pattern-based Critical Protection Shield for Android Car Head Units (Pioneer, FYT/SYU,
+/// Topway TS10/TS18, XYAuto, etc.) so vehicle hardware bridges can NEVER be accidentally deleted
+/// even on custom/variant firmware package names.
+fn lookup_car_hu_critical_guard(package_name: &str) -> Option<KnownPackageMeta> {
+    let low = package_name.to_lowercase();
+
+    // 1. Apple CarPlay & Android Auto bridges
+    let carplay_aa = [
+        "zlink",
+        "carlink",
+        "tlink",
+        "speedplay",
+        "phonemirrorbox",
+        "autokit",
+        "carplay",
+        "androidauto",
+        "gearhead",
+        "weblink",
+    ];
+    if carplay_aa.iter().any(|k| low.contains(k)) {
+        return Some(KnownPackageMeta {
+            package_name: package_name.to_string(),
+            label: "CarPlay / Android Auto Bridge (Protected)".into(),
+            category: PackageCategory::SystemCore,
+            safety: SafetyTier::Critical,
+            description: "Perisai Car Head Unit: melindungi koneksi Apple CarPlay & Android Auto agar tidak rusak.".into(),
             from_uad: false,
-        })
+        });
+    }
+
+    // 2. Vehicle MCU, CANBUS, Steering Wheel Control (SWC), FM Radio, Bluetooth, Reverse Cam/AVM, DSP/EQ, Video Out
+    let car_hw_prefixes = [
+        "com.syu.ms",
+        "com.syu.canbus",
+        "com.syu.steer",
+        "com.syu.radio",
+        "com.syu.bt",
+        "com.syu.eq",
+        "com.syu.avm",
+        "com.syu.dvr",
+        "com.syu.aux",
+        "com.syu.videoout",
+        "com.syu.car",
+        "com.syu.settings",
+        "com.syu.launcher",
+        "com.ts.mainui",
+        "com.ts.can",
+        "com.ts.radio",
+        "com.ts.bt",
+        "com.ts.eq",
+        "com.ts.backcar",
+        "com.ts.launcher",
+        "com.tw.service",
+        "com.tw.mcu",
+        "com.tw.canbus",
+        "com.tw.radio",
+        "com.tw.bt",
+        "com.tw.eq",
+        "com.tw.backcar",
+        "com.tw.launcher",
+        "com.xyauto.canbus",
+        "com.xyauto.radio",
+        "com.xyauto.bt",
+        "com.xyauto.eq",
+        "com.xyauto.avm",
+        "com.xyauto.dvr",
+        "com.xyauto.settings",
+        "com.xyauto.launcher",
+        "com.qf.mcu",
+        "com.qf.canbus",
+        "com.qf.radio",
+        "com.qf.bt",
+        "com.atc.canbus",
+        "com.atc.radio",
+        "com.forfan.swc",
+        "com.hiworld.",
+        "com.raise.",
+        "com.simplesoft.",
+        "com.pioneer.",
+        "com.android.car.",
+    ];
+    if car_hw_prefixes.iter().any(|p| low.starts_with(p))
+        || low.contains(".canbus")
+        || low.contains(".backcar")
+        || low.contains(".videoout")
+        || low.ends_with(".swc")
+        || low.ends_with(".mcu")
+    {
+        return Some(KnownPackageMeta {
+            package_name: package_name.to_string(),
+            label: "Car Head Unit Hardware Bridge (Protected)".into(),
+            category: PackageCategory::SystemCore,
+            safety: SafetyTier::Critical,
+            description: "Perisai Car Head Unit: melindungi MCU, CANBUS, kontrol kemudi (SWC), Radio FM, Bluetooth, DSP/EQ, kamera mundur & output video.".into(),
+            from_uad: false,
+        });
+    }
+
+    None
+}
+
+pub fn lookup_package_meta(package_name: &str) -> Option<KnownPackageMeta> {
+    if let Some(meta) = KNOWN_DB.iter().find(|m| m.pkg == package_name) {
+        return Some(KnownPackageMeta {
+            package_name: meta.pkg.to_string(),
+            label: meta.label.to_string(),
+            category: meta.cat,
+            safety: meta.safety,
+            description: meta.desc.to_string(),
+            from_uad: false,
+        });
+    }
+    lookup_car_hu_critical_guard(package_name)
 }
 
 /// Priority lookup:
@@ -1020,6 +1347,73 @@ pub fn builtin_presets() -> Vec<Preset> {
             is_custom: false,
         },
         Preset {
+            id: "carhu_safe_clean".into(),
+            name: "Car Head Unit Safe Clean (Pioneer / FYT / TS10)".into(),
+            subtitle: "Android 14 Head Unit — Hapus Bloat China, Adware & Layanan HP Tak Terpakai".into(),
+            description: "Membersihkan toko aplikasi China, peta/musik China, asisten suara China & bloat latar belakang pada Head Unit 9\"/10\" tanpa menyentuh Apple CarPlay, Android Auto, GPS/Peta Offline, Radio FM, Bluetooth Hands-Free, Kontrol Kemudi (SWC/CANBUS), Dual USB & Output Video.".into(),
+            target_brands: vec!["carhu".into(), "all".into()],
+            packages: vec![
+                "com.tencent.android.qqdownloader".into(),
+                "com.baidu.appsearch".into(),
+                "com.qihoo.appstore".into(),
+                "com.wandoujia.phoenix2".into(),
+                "com.autonavi.amapauto".into(),
+                "com.baidu.navi".into(),
+                "com.baidu.carlife".into(),
+                "com.kugou.android.auto".into(),
+                "com.kuwo.kwmusiccar".into(),
+                "com.ximalaya.ting.android.car".into(),
+                "com.tencent.qqmusiccar".into(),
+                "com.txznet.adapter".into(),
+                "com.aispeech.aios".into(),
+                "com.topway.speech".into(),
+                "com.android.dreams.basic".into(),
+                "com.android.dreams.phototable".into(),
+                "com.android.egg".into(),
+                "com.android.printspooler".into(),
+                "com.android.bips".into(),
+                "com.android.bookmarkprovider".into(),
+                "com.android.providers.partnerbookmarks".into(),
+                "com.android.wallpaper.livepicker".into(),
+                "com.google.android.feedback".into(),
+                "com.google.android.videos".into(),
+                "com.google.android.apps.books".into(),
+                "com.google.android.apps.magazines".into(),
+                "com.google.android.apps.tachyon".into(),
+                "com.google.android.apps.wellbeing".into(),
+                "com.google.android.marvin.talkback".into(),
+                "com.facebook.services".into(),
+                "com.facebook.appmanager".into(),
+                "com.facebook.system".into(),
+                "com.amazon.appmanager".into(),
+            ],
+            include_auto_detected_games: true,
+            is_custom: false,
+        },
+        Preset {
+            id: "carhu_carplay_minimal".into(),
+            name: "Car Head Unit Minimalist (Fokus CarPlay / AA / Maps)".into(),
+            subtitle: "Head Unit Android 14 — Bersihkan App Kantor/HP Google Tak Dipakai di Mobil".into(),
+            description: "Tambahan ringan untuk Head Unit 8GB/128GB yang fokus pada Apple CarPlay, Android Auto, GPS Offline, Radio FM, Bluetooth & hiburan mobil. Play Store, Play Services, Google Maps, dan seluruh fungsi mobil tetap 100% aman.".into(),
+            target_brands: vec!["carhu".into()],
+            packages: vec![
+                "com.google.android.apps.docs".into(),
+                "com.google.android.gm".into(),
+                "com.google.android.apps.photos".into(),
+                "com.google.android.calendar".into(),
+                "com.google.android.keep".into(),
+                "com.google.android.apps.youtube.music".into(),
+                "com.google.android.apps.subscriptions.red".into(),
+                "com.google.android.videos".into(),
+                "com.google.android.feedback".into(),
+                "com.android.printspooler".into(),
+                "com.android.dreams.basic".into(),
+                "com.android.dreams.phototable".into(),
+            ],
+            include_auto_detected_games: true,
+            is_custom: false,
+        },
+        Preset {
             id: "vivo_safe".into(),
             name: "Vivo / iQOO Funtouch OS Safe Clean".into(),
             subtitle: "Funtouch OS — V-Appstore, Game Center, Vivo Browser, Global Search".into(),
@@ -1202,5 +1596,47 @@ mod tests {
         let imported = import_preset_from_file(&exported).unwrap();
         assert_eq!(imported.packages, vec!["com.xiaomi.glgm".to_string()]);
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn car_head_unit_critical_hardware_and_carplay_are_hard_protected() {
+        for critical_pkg in [
+            "com.zjinnova.zlink",
+            "com.zjinnova.zlink5",
+            "com.carlink.carlink",
+            "com.tlink.tlink",
+            "com.suding.speedplay",
+            "com.google.android.projection.gearhead",
+            "com.syu.ms",
+            "com.syu.radio",
+            "com.syu.bt",
+            "com.syu.canbus",
+            "com.syu.videoout",
+            "com.ts.MainUI",
+            "com.pioneer.swc",
+            "com.pioneer.dsp",
+            "com.hiworld.canbus.honda",
+            "com.google.android.apps.maps",
+            "com.android.bluetooth",
+        ] {
+            let meta = lookup_package_meta(critical_pkg)
+                .unwrap_or_else(|| panic!("expected critical guard for {critical_pkg}"));
+            assert!(
+                meta.safety.is_blocked(),
+                "{critical_pkg} must be Critical-blocked on Car Head Units"
+            );
+        }
+
+        // Safe Chinese HU bloat must remain removable
+        assert_eq!(
+            lookup_package_meta("com.tencent.android.qqdownloader")
+                .unwrap()
+                .safety,
+            SafetyTier::Recommended
+        );
+        assert_eq!(
+            lookup_package_meta("com.autonavi.amapauto").unwrap().safety,
+            SafetyTier::Safe
+        );
     }
 }

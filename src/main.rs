@@ -8,6 +8,8 @@ mod network;
 mod perf;
 mod presets;
 mod remote;
+mod stb_flasher;
+mod stb_ssh;
 mod telemetry;
 mod ui;
 

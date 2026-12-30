@@ -9,24 +9,30 @@ use crate::history::{
 use crate::i18n::{Language, tr};
 use crate::models::{
     ActionResultRecord, AdbDeviceSummary, AppSettings, ArtBoostSummary, CacheScanReport,
-    CompletionSummary, DebloatAction, DeviceInfo, DeviceTuneState, HibernateAppEntry, HistoryStore,
-    JunkScanReport, KnownPackageMeta, KpiScope, MediaCleanResult, MediaFileEntry, MemoryScanReport,
-    PackageEntry, Preset, RamInfo, ThermalHealthReport, UpdateCheckInfo, format_bytes,
+    CompletionSummary, DebloatAction, DeviceFormFactor, DeviceInfo, DeviceTuneState,
+    HibernateAppEntry, HistoryStore, JunkScanReport, KnownPackageMeta, KpiScope, MediaCleanResult,
+    MediaFileEntry, MemoryScanReport, PackageEntry, Preset, RamInfo, ThermalHealthReport,
+    UpdateCheckInfo, format_bytes,
 };
 use crate::network::{
-    APP_VERSION, check_latest_github_release, download_official_platform_tools,
-    download_release_asset, load_cached_uad_database, sync_uad_database,
+    APP_VERSION, check_app_updates, download_official_platform_tools, download_release_asset,
+    load_cached_uad_database, sync_uad_database,
 };
 use crate::perf;
 use crate::presets::{builtin_presets, import_preset_from_file, resolve_preset_matches};
 use crate::remote::{RemoteController, launch_scrcpy, save_device_screenshot};
+use crate::stb_flasher::{
+    self, AdbStbHint, RemovableDisk, StbCatalogResponse, StbDeviceProfile, StbFlashProgress,
+    StbFlashReport, StbServerStack,
+};
+use crate::stb_ssh::{self, LanSshHost, StbLiveTelemetry, StbSshConfig, StbSshTaskResult};
 use crate::telemetry::{
     self, DeviceTelemetrySnapshot, TelemetryIngestReceipt, TelemetryReportBuilder,
     classify_action_failure, ensure_install_id,
 };
 use crate::ui::{
     ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, device_view,
-    experimental_view, history_view, kpi_card, kpi_view, packages_view, paint_mini_icon,
+    experimental_view, help_view, history_view, kpi_card, kpi_view, packages_view, paint_mini_icon,
     phone_stage, presets_view, primary_button, status_dot, tool_icon, tools_view, wizard_bar,
 };
 use chrono::Local;
@@ -46,7 +52,22 @@ pub enum ActiveTab {
     History,
     Tools,
     Experimental,
+    Help,
     About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExperimentalSubTab {
+    AndroidRom,
+    StbServer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StbStudioStep {
+    Catalog,
+    Flasher,
+    Multiboot,
+    ServerSsh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +98,9 @@ pub enum SetupBrand {
     OnePlus,
     Motorola,
     Nothing,
+    Tablet,
+    StbBox,
+    CarHeadUnit,
 }
 
 impl SetupBrand {
@@ -91,8 +115,15 @@ impl SetupBrand {
         Self::Itel,
     ];
 
-    pub const OTHER: &'static [SetupBrand] =
-        &[Self::Google, Self::OnePlus, Self::Motorola, Self::Nothing];
+    pub const OTHER: &'static [SetupBrand] = &[
+        Self::Google,
+        Self::OnePlus,
+        Self::Motorola,
+        Self::Nothing,
+        Self::Tablet,
+        Self::StbBox,
+        Self::CarHeadUnit,
+    ];
 
     pub const ALL: &'static [SetupBrand] = &[
         Self::Samsung,
@@ -107,7 +138,19 @@ impl SetupBrand {
         Self::OnePlus,
         Self::Motorola,
         Self::Nothing,
+        Self::Tablet,
+        Self::StbBox,
+        Self::CarHeadUnit,
     ];
+
+    pub fn form_factor(self) -> DeviceFormFactor {
+        match self {
+            Self::Tablet => DeviceFormFactor::Tablet,
+            Self::StbBox => DeviceFormFactor::Stb,
+            Self::CarHeadUnit => DeviceFormFactor::CarHeadUnit,
+            _ => DeviceFormFactor::Phone,
+        }
+    }
 
     pub fn display_name(self) -> &'static str {
         match self {
@@ -123,6 +166,9 @@ impl SetupBrand {
             Self::OnePlus => "OnePlus",
             Self::Motorola => "Motorola",
             Self::Nothing => "Nothing",
+            Self::Tablet => "Android Tablet (Pad / Tab)",
+            Self::StbBox => "STB / Android TV Box",
+            Self::CarHeadUnit => "Car Head Unit (Pioneer / HU)",
         }
     }
 
@@ -140,6 +186,9 @@ impl SetupBrand {
             Self::OnePlus => "1+ OnePlus",
             Self::Motorola => "M moto",
             Self::Nothing => "NOTHING",
+            Self::Tablet => "TABLET",
+            Self::StbBox => "STB / TV",
+            Self::CarHeadUnit => "CAR HU",
         }
     }
 
@@ -157,6 +206,9 @@ impl SetupBrand {
             Self::OnePlus => "OnePlus",
             Self::Motorola => "motorola",
             Self::Nothing => "NOTHING",
+            Self::Tablet => "ANDROID TABLET",
+            Self::StbBox => "STB / TV BOX",
+            Self::CarHeadUnit => "CAR HEAD UNIT",
         }
     }
 
@@ -247,6 +299,57 @@ impl SetupBrand {
                     "Use a data-capable USB cable (not charge-only), switch to File Transfer, then tap Allow.",
                 ),
             ),
+            Self::Tablet => (
+                tr(
+                    lang,
+                    "Buka Settings -> About Tablet -> ketuk Build Number / OS Version 7x hingga Opsi Pengembang aktif.",
+                    "Open Settings -> About Tablet -> tap Build Number / OS Version 7 times to enable Developer Options.",
+                ),
+                tr(
+                    lang,
+                    "Aktifkan USB Debugging (pada Xiaomi/Redmi Pad aktifkan juga USB Debugging Security Settings).",
+                    "Enable USB Debugging (on Xiaomi/Redmi Pad also enable USB Debugging Security Settings).",
+                ),
+                tr(
+                    lang,
+                    "Sambungkan kabel USB-C data (Transfer File) atau Wireless ADB, lalu tekan Allow pada pop-up RSA di layar Tablet.",
+                    "Connect a USB-C data cable (File Transfer) or Wireless ADB, then tap Allow on the RSA dialog on your tablet.",
+                ),
+            ),
+            Self::StbBox => (
+                tr(
+                    lang,
+                    "Buka Settings -> Device Preferences -> About -> tekan Build 7x untuk mengaktifkan Developer Options di STB / Android TV.",
+                    "Open Settings -> Device Preferences -> About -> click Build 7 times to enable Developer Options on your STB / Android TV.",
+                ),
+                tr(
+                    lang,
+                    "Aktifkan USB Debugging / Network ADB (port 5555) dan catat alamat IP STB dari menu Network / Wi-Fi / Ethernet.",
+                    "Enable USB Debugging / Network ADB (port 5555) and note the STB IP address from Network / Wi-Fi / Ethernet settings.",
+                ),
+                tr(
+                    lang,
+                    "Klik tombol Wi-Fi ADB di ColkeApp lalu masukkan IP_STB:5555 (atau pakai kabel USB-A Male-to-Male ke port USB OTG STB).",
+                    "Click Wi-Fi ADB in ColkeApp and enter STB_IP:5555 (or connect a USB-A Male-to-Male cable to the STB USB OTG port).",
+                ),
+            ),
+            Self::CarHeadUnit => (
+                tr(
+                    lang,
+                    "Buka Settings -> System -> About Device -> ketuk Build Number 7x (atau Factory Settings: 8888 / 3368 / 123456).",
+                    "Open Settings -> System -> About Device -> tap Build Number 7 times (or Factory Settings: 8888 / 3368 / 123456).",
+                ),
+                tr(
+                    lang,
+                    "Aktifkan USB Debugging & Wireless Debugging (atau ubah USB Mode ke Device bila memakai kabel USB ganda).",
+                    "Enable USB Debugging & Wireless Debugging (or switch USB Mode to Device when using dual-USB cable).",
+                ),
+                tr(
+                    lang,
+                    "Paling mudah di mobil: hubungkan ke Hotspot HP yang sama lalu konek via tombol Wi-Fi ADB! CarPlay/AA, Radio FM, BT & tombol setir dilindungi otomatis.",
+                    "Easiest in-car: join the same phone hotspot and connect via Wi-Fi ADB! CarPlay/AA, FM Radio, BT & steering controls are protected automatically.",
+                ),
+            ),
             Self::Google | Self::Motorola | Self::Nothing => (
                 tr(
                     lang,
@@ -274,7 +377,11 @@ impl SetupBrand {
             Self::Oppo | Self::Realme | Self::OnePlus => UsbGuideBrand::OppoRealme,
             Self::Vivo => UsbGuideBrand::VivoIqoo,
             Self::Infinix | Self::Tecno | Self::Itel => UsbGuideBrand::InfinixTecno,
-            Self::Google | Self::Motorola | Self::Nothing => UsbGuideBrand::PixelStock,
+            Self::Google | Self::Motorola | Self::Nothing | Self::StbBox => {
+                UsbGuideBrand::PixelStock
+            }
+            Self::Tablet => UsbGuideBrand::Xiaomi,
+            Self::CarHeadUnit => UsbGuideBrand::CarHeadUnit,
         }
     }
 }
@@ -364,6 +471,7 @@ pub enum UsbGuideBrand {
     VivoIqoo,
     InfinixTecno,
     PixelStock,
+    CarHeadUnit,
 }
 
 impl UsbGuideBrand {
@@ -375,6 +483,7 @@ impl UsbGuideBrand {
             Self::VivoIqoo => "Vivo / iQOO",
             Self::InfinixTecno => "Infinix / Tecno / Itel",
             Self::PixelStock => "Pixel / Stock",
+            Self::CarHeadUnit => "Car Head Unit",
         }
     }
 }
@@ -514,6 +623,17 @@ enum WorkerEvent {
     },
     ExperimentalProbeDone(Result<Box<ExperimentalDeviceProfile>, String>),
     ExperimentalRomCheckDone(CustomRomReport),
+    StbCatalogLoaded(Result<Box<StbCatalogResponse>, String>),
+    StbDisksRefreshed(Result<Vec<RemovableDisk>, String>),
+    StbFlashProgressUpdate(StbFlashProgress),
+    StbImageDownloaded(Result<PathBuf, String>),
+    StbFlashDone(Result<Box<StbFlashReport>, String>),
+    StbAdbHintDone(AdbStbHint),
+    StbAdbRebootDone(Result<String, String>),
+    StbLanScanDone(Result<Vec<LanSshHost>, String>),
+    StbSshTelemetryDone(Result<Box<StbLiveTelemetry>, String>),
+    StbSshLogLine(String),
+    StbSshTaskDone(Result<StbSshTaskResult, String>),
     LogLine(String),
 }
 
@@ -606,6 +726,7 @@ pub struct ColkeApp {
 
     // Experimental tab state (Developer preview, hidden until Cmd+Shift+X / Ctrl+Shift+X)
     pub experimental_unlocked: bool,
+    pub experimental_subtab: ExperimentalSubTab,
     pub experimental_profile: Option<ExperimentalDeviceProfile>,
     pub experimental_rom_report: Option<CustomRomReport>,
     pub experimental_auto_probed: bool,
@@ -613,12 +734,44 @@ pub struct ColkeApp {
     pub experimental_codename_input: String,
     pub experimental_rom_filter: ExperimentalRomFilter,
 
-    // About & Info + Auto-Update state
+    // STB Armbian & CasaOS Studio (Phase 1 + Phase 2 inside Experimental)
+    pub stb_step: StbStudioStep,
+    pub stb_catalog: Option<StbCatalogResponse>,
+    pub stb_catalog_loading: bool,
+    pub stb_catalog_auto_loaded: bool,
+    pub stb_search_query: String,
+    pub stb_os_filter: String,
+    pub stb_stack_filter: String,
+    pub stb_selected_key: String,
+    pub stb_local_image_path: String,
+    pub stb_write_casaos_helper: bool,
+    pub stb_disks: Vec<RemovableDisk>,
+    pub stb_disks_loading: bool,
+    pub stb_selected_disk_path: String,
+    pub stb_confirm_disk_input: String,
+    pub stb_flash_busy: bool,
+    pub stb_flash_progress: Option<StbFlashProgress>,
+    pub stb_last_flash_report: Option<StbFlashReport>,
+    pub stb_adb_ip_input: String,
+    pub stb_adb_hint: Option<AdbStbHint>,
+    pub stb_lan_subnet_input: String,
+    pub stb_lan_scanning: bool,
+    pub stb_lan_hosts: Vec<LanSshHost>,
+    pub stb_ssh_config: StbSshConfig,
+    pub stb_ssh_telemetry: Option<StbLiveTelemetry>,
+    pub stb_ssh_probing: bool,
+    pub stb_ssh_busy: bool,
+    pub stb_emmc_board_id_input: String,
+    pub stb_ssh_logs: Vec<String>,
+    pub stb_last_ssh_result: Option<StbSshTaskResult>,
+
+    // About & Info + Auto-Update / Force-Update state
     pub about_subtab: AboutSubTab,
     pub supported_search_query: String,
     pub update_check_status: Option<Result<UpdateCheckInfo, String>>,
     pub show_update_modal: bool,
     pub hide_update_banner_session: bool,
+    pub downloaded_update_path: Option<PathBuf>,
     auto_prompted_update_tag: Option<String>,
     pending_auto_update_modal: bool,
 
@@ -745,17 +898,49 @@ impl ColkeApp {
             pending_media_modal: None,
             last_media_result: None,
             experimental_unlocked: false,
+            experimental_subtab: ExperimentalSubTab::AndroidRom,
             experimental_profile: None,
             experimental_rom_report: None,
             experimental_auto_probed: false,
             experimental_rom_checking: false,
             experimental_codename_input: String::new(),
             experimental_rom_filter: ExperimentalRomFilter::All,
+            stb_step: StbStudioStep::Catalog,
+            stb_catalog: None,
+            stb_catalog_loading: false,
+            stb_catalog_auto_loaded: false,
+            stb_search_query: String::new(),
+            stb_os_filter: String::new(),
+            stb_stack_filter: String::new(),
+            stb_selected_key: "hg680p::armbian-ophub-bookworm".to_string(),
+            stb_local_image_path: String::new(),
+            stb_write_casaos_helper: true,
+            stb_disks: Vec::new(),
+            stb_disks_loading: false,
+            stb_selected_disk_path: String::new(),
+            stb_confirm_disk_input: String::new(),
+            stb_flash_busy: false,
+            stb_flash_progress: None,
+            stb_last_flash_report: None,
+            stb_adb_ip_input: String::new(),
+            stb_adb_hint: None,
+            stb_lan_subnet_input: stb_ssh::detect_local_subnet_prefix()
+                .unwrap_or_else(|| "192.168.1".to_string()),
+            stb_lan_scanning: false,
+            stb_lan_hosts: Vec::new(),
+            stb_ssh_config: StbSshConfig::default(),
+            stb_ssh_telemetry: None,
+            stb_ssh_probing: false,
+            stb_ssh_busy: false,
+            stb_emmc_board_id_input: "105".to_string(),
+            stb_ssh_logs: Vec::new(),
+            stb_last_ssh_result: None,
             about_subtab: AboutSubTab::AboutAndCredits,
             supported_search_query: String::new(),
             update_check_status: None,
             show_update_modal: false,
             hide_update_banner_session: false,
+            downloaded_update_path: None,
             auto_prompted_update_tag: None,
             pending_auto_update_modal: false,
             show_bug_report_modal: false,
@@ -1153,6 +1338,10 @@ impl ColkeApp {
         }
     }
 
+    pub fn is_force_update_locked(&self) -> bool {
+        self.available_update().is_some_and(|u| u.force_update)
+    }
+
     pub fn trigger_check_updates(&mut self) {
         if self.is_busy() || self.update_check_in_flight {
             return;
@@ -1162,17 +1351,18 @@ impl ColkeApp {
         self.busy_message = Some(
             tr(
                 lang,
-                "Mengecek rilis terbaru di GitHub...",
-                "Checking latest release on GitHub...",
+                "Mengecek rilis & kebijakan update...",
+                "Checking latest release & update policy...",
             )
             .into(),
         );
         let tx = self.tx.clone();
         thread::spawn(move || {
             let _ = tx.send(WorkerEvent::LogLine(
-                "Checking GitHub Releases API for latest ColkeApp version...".into(),
+                "Checking Metri update policy & GitHub Releases API for latest ColkeApp version..."
+                    .into(),
             ));
-            let res = check_latest_github_release();
+            let res = check_app_updates();
             let _ = tx.send(WorkerEvent::UpdateCheckDone { silent: false, res });
         });
     }
@@ -1185,7 +1375,7 @@ impl ColkeApp {
         self.last_auto_update_attempt = Some(Instant::now());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = check_latest_github_release();
+            let res = check_app_updates();
             let _ = tx.send(WorkerEvent::UpdateCheckDone { silent: true, res });
         });
     }
@@ -1209,10 +1399,12 @@ impl ColkeApp {
         });
     }
 
-    /// Background routine: checks GitHub Releases automatically 3s after launch and every 6 hours
-    /// thereafter (with a 30-min backoff if offline), without interrupting the user.
+    /// Background routine: checks Metri update policy & GitHub Releases automatically 3s after launch
+    /// and every 6 hours thereafter (30-min retry backoff if offline).
+    /// Even when `auto_check_updates` is turned off, a silent policy check still runs so mandatory
+    /// Force Updates can never be bypassed (optional updates remain quiet if disabled).
     fn maybe_poll_github_updates(&mut self, ctx: &egui::Context) {
-        if !self.settings.auto_check_updates || self.update_check_in_flight {
+        if self.update_check_in_flight {
             return;
         }
         // Wait 3s after launch so ADB scan completes smoothly first
@@ -1968,23 +2160,45 @@ impl ColkeApp {
                             self.persist_settings();
                             if info.is_newer {
                                 self.log(format!(
-                                    "New ColkeApp update available on GitHub: {} (installed {})",
-                                    info.latest_tag, info.current_version
+                                    "New ColkeApp update available ({}): {} (installed {}, force={})",
+                                    info.policy_source,
+                                    info.latest_tag,
+                                    info.current_version,
+                                    info.force_update
                                 ));
-                                if !silent {
+                                if info.force_update {
+                                    // Mandatory Force Update overrides all dismissals and closes secondary popups
+                                    self.hide_update_banner_session = false;
+                                    self.pending_auto_update_modal = false;
+                                    self.pending_modal = None;
+                                    self.pending_media_modal = None;
+                                    self.show_kpi_modal = false;
+                                    self.show_wireless_modal = false;
+                                    self.show_usb_guide_modal = false;
+                                    self.show_bug_report_modal = false;
+                                    self.show_scrcpy_modal = false;
+                                    self.auto_prompted_update_tag = Some(info.latest_tag.clone());
+                                    self.show_update_modal = true;
+                                    self.toast = Some((
+                                        format!(
+                                            "Update wajib ColkeApp {} diperlukan untuk melanjutkan.",
+                                            info.latest_tag
+                                        ),
+                                        c.red,
+                                    ));
+                                } else if !silent {
                                     self.hide_update_banner_session = false;
                                     self.pending_auto_update_modal = false;
                                     self.auto_prompted_update_tag = Some(info.latest_tag.clone());
                                     self.show_update_modal = true;
                                     self.toast = Some((
-                                        format!(
-                                            "Update ColkeApp {} tersedia di GitHub!",
-                                            info.latest_tag
-                                        ),
+                                        format!("Update ColkeApp {} tersedia!", info.latest_tag),
                                         c.amber,
                                     ));
                                 } else if should_auto_popup_update_modal(
                                     true,
+                                    false,
+                                    self.settings.auto_check_updates,
                                     &info.latest_tag,
                                     self.settings.dismissed_update_tag.as_deref(),
                                     self.auto_prompted_update_tag.as_deref(),
@@ -1998,6 +2212,7 @@ impl ColkeApp {
                                     }
                                 }
                             } else {
+                                self.downloaded_update_path = None;
                                 self.log(format!(
                                     "ColkeApp is up to date ({}).",
                                     info.current_version
@@ -2035,12 +2250,17 @@ impl ColkeApp {
                             self.log(format!("Update installer downloaded: {}", path.display()));
                             self.toast =
                                 Some((format!("Update diunduh ke Downloads: {fname}"), c.green));
+                            self.downloaded_update_path = Some(path.clone());
                             reveal_in_file_manager(&path, true);
                             #[cfg(target_os = "macos")]
                             if path.extension().and_then(|s| s.to_str()) == Some("dmg") {
                                 open_file_default(&path);
                             }
-                            self.show_update_modal = false;
+                            // Only close the update modal for optional updates; keep Force Update locked
+                            // so users install the new version instead of continuing on the deprecated binary.
+                            if !self.is_force_update_locked() {
+                                self.show_update_modal = false;
+                            }
                         }
                         Err(e) => {
                             self.log(format!("Update download failed: {e}"));
@@ -3132,6 +3352,225 @@ impl ColkeApp {
                     ));
                     self.experimental_rom_report = Some(report);
                 }
+                WorkerEvent::StbCatalogLoaded(res) => {
+                    self.stb_catalog_loading = false;
+                    match res {
+                        Ok(cat_box) => {
+                            let cat = *cat_box;
+                            self.log(format!(
+                                "STB Armbian catalog loaded ({}): {} profiles, {} server stacks.",
+                                cat.source,
+                                cat.devices.len(),
+                                cat.server_stacks.len()
+                            ));
+                            if let Some(first) = cat
+                                .devices
+                                .iter()
+                                .find(|d| d.selection_key() == self.stb_selected_key)
+                                .or_else(|| {
+                                    let code_part =
+                                        self.stb_selected_key.split("::").next().unwrap_or("");
+                                    cat.devices.iter().find(|d| d.codename == code_part)
+                                })
+                                .or_else(|| cat.devices.first())
+                            {
+                                self.stb_selected_key = first.selection_key();
+                                if !first.armbian_install_id.is_empty() {
+                                    self.stb_emmc_board_id_input = first.armbian_install_id.clone();
+                                }
+                                if self.stb_ssh_config.username.is_empty() {
+                                    self.stb_ssh_config.username = first.default_ssh_user.clone();
+                                }
+                            }
+                            self.stb_catalog = Some(cat);
+                        }
+                        Err(e) => {
+                            self.log(format!("STB catalog load failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbDisksRefreshed(res) => {
+                    self.stb_disks_loading = false;
+                    match res {
+                        Ok(disks) => {
+                            self.log(format!(
+                                "Removable disk scan: {} SD/USB disk(s) found.",
+                                disks.len()
+                            ));
+                            if !disks
+                                .iter()
+                                .any(|d| d.device_path == self.stb_selected_disk_path)
+                            {
+                                self.stb_selected_disk_path = disks
+                                    .first()
+                                    .map(|d| d.device_path.clone())
+                                    .unwrap_or_default();
+                                self.stb_confirm_disk_input.clear();
+                            }
+                            self.stb_disks = disks;
+                        }
+                        Err(e) => {
+                            self.log(format!("Removable disk scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbFlashProgressUpdate(prog) => {
+                    self.stb_flash_progress = Some(prog);
+                }
+                WorkerEvent::StbImageDownloaded(res) => {
+                    self.stb_flash_busy = false;
+                    self.stb_flash_progress = None;
+                    match res {
+                        Ok(path) => {
+                            let s = path.to_string_lossy().to_string();
+                            self.log(format!("STB Armbian image ready: {s}"));
+                            self.stb_local_image_path = s;
+                            self.toast = Some((
+                                "Image Armbian berhasil diunduh & siap diflash!".into(),
+                                c.green,
+                            ));
+                        }
+                        Err(e) => {
+                            self.log(format!("STB image download failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbFlashDone(res) => {
+                    self.stb_flash_busy = false;
+                    self.stb_flash_progress = None;
+                    match res {
+                        Ok(rep_box) => {
+                            let rep = *rep_box;
+                            self.log(format!(
+                                "STB {} selesai -> {} (DTB: {:?}, u-boot: {:?})",
+                                if rep.dry_run { "Dry-Run" } else { "Flash" },
+                                rep.target_desc,
+                                rep.dtb_patched,
+                                rep.uboot_patched
+                            ));
+                            self.toast = Some((
+                                if rep.dry_run {
+                                    "Simulasi Dry-Run Auto-DTB & u-boot berhasil!".into()
+                                } else {
+                                    "Flash SD/USB Armbian & Auto-DTB selesai!".into()
+                                },
+                                c.green,
+                            ));
+                            self.stb_confirm_disk_input.clear();
+                            self.stb_last_flash_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.log(format!("STB flash failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbAdbHintDone(hint) => {
+                    if let Some(ref code) = hint.suggested_codename {
+                        if let Some(matched) = self
+                            .stb_catalog
+                            .as_ref()
+                            .and_then(|cat| cat.devices.iter().find(|d| d.codename == *code))
+                        {
+                            self.stb_selected_key = matched.selection_key();
+                        } else {
+                            self.stb_selected_key = format!("{code}::armbian-ophub-bookworm");
+                        }
+                    }
+                    self.stb_adb_hint = Some(hint);
+                }
+                WorkerEvent::StbAdbRebootDone(res) => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(msg) => {
+                            self.log(msg.clone());
+                            self.toast = Some((msg, c.green));
+                        }
+                        Err(e) => {
+                            self.log(format!("ADB reboot update failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbLanScanDone(res) => {
+                    self.stb_lan_scanning = false;
+                    match res {
+                        Ok(hosts) => {
+                            self.log(format!(
+                                "LAN SSH scan found {} host(s) on port 22.",
+                                hosts.len()
+                            ));
+                            if self.stb_ssh_config.host.trim().is_empty()
+                                && let Some(first) = hosts.first()
+                            {
+                                self.stb_ssh_config.host = first.ip.clone();
+                            }
+                            self.stb_lan_hosts = hosts;
+                        }
+                        Err(e) => {
+                            self.log(format!("LAN scan failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbSshTelemetryDone(res) => {
+                    self.stb_ssh_probing = false;
+                    match res {
+                        Ok(tel_box) => {
+                            let tel = *tel_box;
+                            self.log(format!(
+                                "STB SSH connected: {} ({} | Kernel {} | Media: {})",
+                                tel.hostname,
+                                tel.os_pretty,
+                                tel.kernel,
+                                tel.boot_media_label()
+                            ));
+                            self.toast = Some((
+                                format!(
+                                    "Terhubung ke STB Armbian: {} ({})",
+                                    tel.hostname, tel.ip_addr
+                                ),
+                                c.green,
+                            ));
+                            self.stb_ssh_telemetry = Some(tel);
+                        }
+                        Err(e) => {
+                            self.log(format!("STB SSH probe failed: {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::StbSshLogLine(line) => {
+                    self.stb_ssh_logs.push(line);
+                    if self.stb_ssh_logs.len() > 800 {
+                        let excess = self.stb_ssh_logs.len() - 800;
+                        self.stb_ssh_logs.drain(0..excess);
+                    }
+                }
+                WorkerEvent::StbSshTaskDone(res) => {
+                    self.stb_ssh_busy = false;
+                    match res {
+                        Ok(task_res) => {
+                            let color = if task_res.success { c.green } else { c.amber };
+                            self.log(format!(
+                                "STB SSH task [{}]: {}",
+                                task_res.action_title, task_res.summary
+                            ));
+                            self.toast = Some((task_res.summary.clone(), color));
+                            self.stb_last_ssh_result = Some(task_res);
+                            // Refresh live telemetry after task completes
+                            self.trigger_stb_ssh_probe();
+                        }
+                        Err(e) => {
+                            self.log(format!("STB SSH task error: {e}"));
+                            self.stb_ssh_logs.push(format!("[ERROR] {e}"));
+                            self.toast = Some((e, c.red));
+                        }
+                    }
+                }
             }
         }
     }
@@ -3231,6 +3670,260 @@ impl ColkeApp {
                 experimental::check_custom_rom_repos(&trimmed, &brand, &model, profile.as_ref());
             let _ = tx.send(WorkerEvent::ExperimentalRomCheckDone(report));
         });
+    }
+
+    // ==================== STB ARMBIAN & CASAOS STUDIO (PHASE 1 + 2) ====================
+
+    pub fn selected_stb_profile(&self) -> Option<StbDeviceProfile> {
+        let cat = self.stb_catalog.as_ref()?;
+        cat.devices
+            .iter()
+            .find(|d| d.selection_key() == self.stb_selected_key)
+            .or_else(|| {
+                let code_part = self.stb_selected_key.split("::").next().unwrap_or("");
+                cat.devices.iter().find(|d| d.codename == code_part)
+            })
+            .or_else(|| cat.devices.first())
+            .cloned()
+    }
+
+    pub fn trigger_stb_catalog_refresh(&mut self) {
+        if self.stb_catalog_loading {
+            return;
+        }
+        self.stb_catalog_loading = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_flasher::fetch_metri_stb_catalog().map(Box::new);
+            let _ = tx.send(WorkerEvent::StbCatalogLoaded(res));
+        });
+    }
+
+    pub fn trigger_stb_refresh_disks(&mut self) {
+        if self.stb_disks_loading {
+            return;
+        }
+        self.stb_disks_loading = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_flasher::list_removable_disks();
+            let _ = tx.send(WorkerEvent::StbDisksRefreshed(res));
+        });
+    }
+
+    pub fn trigger_stb_download_image(&mut self, profile: StbDeviceProfile) {
+        if self.stb_flash_busy || profile.download_url.trim().is_empty() {
+            return;
+        }
+        self.stb_flash_busy = true;
+        self.stb_flash_progress = Some(StbFlashProgress {
+            stage: "Memulai Download".into(),
+            percent: 0.02,
+            detail: profile.image_filename.clone(),
+        });
+        let tx = self.tx.clone();
+        let url = profile.download_url.clone();
+        let fname = if profile.image_filename.trim().is_empty() {
+            format!("armbian-{}.img.gz", profile.codename)
+        } else {
+            profile.image_filename.clone()
+        };
+        thread::spawn(move || {
+            let res = stb_flasher::download_stb_image(&url, &fname, |p| {
+                let _ = tx.send(WorkerEvent::StbFlashProgressUpdate(p));
+            });
+            let _ = tx.send(WorkerEvent::StbImageDownloaded(res));
+        });
+    }
+
+    pub fn trigger_stb_dry_run_flash(&mut self, profile: StbDeviceProfile) {
+        if self.stb_flash_busy {
+            return;
+        }
+        self.stb_flash_busy = true;
+        self.stb_last_flash_report = None;
+        let local_path = if self.stb_local_image_path.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(self.stb_local_image_path.trim()))
+        };
+        let write_helper = self.stb_write_casaos_helper;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_flasher::simulate_stb_flash_dry_run(
+                &profile,
+                local_path.as_deref(),
+                write_helper,
+                |p| {
+                    let _ = tx.send(WorkerEvent::StbFlashProgressUpdate(p));
+                },
+            )
+            .map(Box::new);
+            let _ = tx.send(WorkerEvent::StbFlashDone(res));
+        });
+    }
+
+    pub fn trigger_stb_real_flash(&mut self, profile: StbDeviceProfile, disk: RemovableDisk) {
+        if self.stb_flash_busy {
+            return;
+        }
+        let img = PathBuf::from(self.stb_local_image_path.trim());
+        if !img.is_file() {
+            let c = self.colors();
+            self.toast = Some((
+                "Pilih atau unduh file image Armbian (.img / .img.gz) terlebih dahulu.".into(),
+                c.red,
+            ));
+            return;
+        }
+        if self.stb_confirm_disk_input.trim() != disk.confirm_token {
+            let c = self.colors();
+            self.toast = Some((
+                format!(
+                    "Konfirmasi keamanan: ketik persis `{}` sebelum menulis ke SD/USB.",
+                    disk.confirm_token
+                ),
+                c.amber,
+            ));
+            return;
+        }
+        self.stb_flash_busy = true;
+        self.stb_last_flash_report = None;
+        let write_helper = self.stb_write_casaos_helper;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_flasher::flash_stb_image_to_removable_disk(
+                &img,
+                &disk,
+                &profile,
+                write_helper,
+                |p| {
+                    let _ = tx.send(WorkerEvent::StbFlashProgressUpdate(p));
+                },
+            )
+            .map(Box::new);
+            let _ = tx.send(WorkerEvent::StbFlashDone(res));
+        });
+    }
+
+    pub fn trigger_stb_adb_probe_hint(&mut self) {
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let hint = stb_flasher::detect_amlogic_adb_hints(&adb, &serial);
+            let _ = tx.send(WorkerEvent::StbAdbHintDone(hint));
+        });
+    }
+
+    pub fn trigger_stb_adb_reboot_update(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(serial) = self.active_device_info.as_ref().map(|d| d.serial.clone()) else {
+            return;
+        };
+        self.busy_message = Some("Mengirim perintah adb reboot update ke STB...".into());
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_flasher::adb_reboot_stb_multiboot(&adb, &serial);
+            let _ = tx.send(WorkerEvent::StbAdbRebootDone(res));
+        });
+    }
+
+    pub fn trigger_stb_lan_scan(&mut self) {
+        if self.stb_lan_scanning {
+            return;
+        }
+        let subnet = self.stb_lan_subnet_input.trim().to_string();
+        self.stb_lan_scanning = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_ssh::scan_lan_ssh_hosts(&subnet);
+            let _ = tx.send(WorkerEvent::StbLanScanDone(res));
+        });
+    }
+
+    pub fn trigger_stb_ssh_probe(&mut self) {
+        if self.stb_ssh_probing || self.stb_ssh_config.host.trim().is_empty() {
+            return;
+        }
+        self.stb_ssh_probing = true;
+        let cfg = self.stb_ssh_config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_ssh::probe_armbian_stb_telemetry(&cfg).map(Box::new);
+            let _ = tx.send(WorkerEvent::StbSshTelemetryDone(res));
+        });
+    }
+
+    pub fn trigger_stb_install_stack(&mut self, stack: StbServerStack) {
+        if self.stb_ssh_busy || self.stb_ssh_config.host.trim().is_empty() {
+            return;
+        }
+        self.stb_ssh_busy = true;
+        self.stb_last_ssh_result = None;
+        let cfg = self.stb_ssh_config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_ssh::install_stb_server_stack(&cfg, &stack, |line| {
+                let _ = tx.send(WorkerEvent::StbSshLogLine(line));
+            });
+            let _ = tx.send(WorkerEvent::StbSshTaskDone(res));
+        });
+    }
+
+    pub fn trigger_stb_system_update(&mut self) {
+        if self.stb_ssh_busy || self.stb_ssh_config.host.trim().is_empty() {
+            return;
+        }
+        self.stb_ssh_busy = true;
+        self.stb_last_ssh_result = None;
+        let cfg = self.stb_ssh_config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_ssh::run_stb_system_update(&cfg, |line| {
+                let _ = tx.send(WorkerEvent::StbSshLogLine(line));
+            });
+            let _ = tx.send(WorkerEvent::StbSshTaskDone(res));
+        });
+    }
+
+    pub fn trigger_stb_emmc_install(&mut self) {
+        if self.stb_ssh_busy || self.stb_ssh_config.host.trim().is_empty() {
+            return;
+        }
+        let board_id = self.stb_emmc_board_id_input.trim().to_string();
+        self.stb_ssh_busy = true;
+        self.stb_last_ssh_result = None;
+        let cfg = self.stb_ssh_config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = stb_ssh::run_stb_emmc_install(&cfg, &board_id, |line| {
+                let _ = tx.send(WorkerEvent::StbSshLogLine(line));
+            });
+            let _ = tx.send(WorkerEvent::StbSshTaskDone(res));
+        });
+    }
+
+    pub fn trigger_stb_poweroff(&mut self) {
+        if self.stb_ssh_busy || self.stb_ssh_config.host.trim().is_empty() {
+            return;
+        }
+        let c = self.colors();
+        match stb_ssh::poweroff_stb(&self.stb_ssh_config) {
+            Ok(msg) => {
+                self.log(msg.clone());
+                self.stb_ssh_logs.push(format!("[POWEROFF] {msg}"));
+                self.toast = Some((msg, c.amber));
+            }
+            Err(e) => {
+                self.toast = Some((e, c.red));
+            }
+        }
     }
 
     // ==================== PERFORMANCE SUITE WORKERS ====================
@@ -3508,22 +4201,25 @@ impl ColkeApp {
             self.toast = Some((
                 tr(
                     self.settings.language,
-                    "Hubungkan HP terlebih dahulu sebelum menjalankan scrcpy.",
-                    "Connect an Android phone first before launching scrcpy.",
+                    "Hubungkan perangkat Android (HP / Tablet / STB / Head Unit) terlebih dahulu sebelum menjalankan scrcpy.",
+                    "Connect an Android device (Phone / Tablet / STB / Head Unit) first before launching scrcpy.",
                 )
                 .into(),
                 c.amber,
             ));
             return;
         };
-        let title = self
+        let (title, form_factor) = self
             .active_device_info
             .as_ref()
-            .map(|d| d.friendly_title())
-            .unwrap_or_else(|| serial.clone());
-        match launch_scrcpy(&scrcpy_bin, &self.adb.binary, &serial, &title) {
+            .map(|d| (d.friendly_title(), d.form_factor))
+            .unwrap_or_else(|| (serial.clone(), DeviceFormFactor::Phone));
+        match launch_scrcpy(&scrcpy_bin, &self.adb.binary, &serial, &title, form_factor) {
             Ok(msg) => {
-                self.log(format!("Launched scrcpy ({scrcpy_bin}) for {title}"));
+                self.log(format!(
+                    "Launched scrcpy ({scrcpy_bin}) for {} · {title}",
+                    form_factor.scrcpy_tag()
+                ));
                 self.toast = Some((msg, c.green));
             }
             Err(e) => {
@@ -3574,8 +4270,8 @@ impl ColkeApp {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "ColkeApp sudah memiliki built-in ADB Live Remote (klik & drag langsung di preview kiri tanpa instalasi tambahan). Jika Anda ingin mirror 60fps ultra-halus dengan audio, pasang scrcpy:",
-                    "ColkeApp already includes built-in ADB Live Remote (click & drag directly on the left phone preview with zero setup). For ultra-smooth 60fps mirroring + audio, install scrcpy:",
+                    "ColkeApp sudah memiliki built-in ADB Live Remote (klik & drag langsung pada preview perangkat di kiri tanpa instalasi tambahan). Jika Anda ingin mirror 60fps ultra-halus dengan audio untuk HP, Tablet, STB, atau Car Head Unit, pasang scrcpy:",
+                    "ColkeApp already includes built-in ADB Live Remote (click & drag directly on the left device preview with zero setup). For ultra-smooth 60fps mirroring + audio on Phone, Tablet, STB, or Car Head Unit, install scrcpy:",
                 ))
                 .size(12.5)
                 .color(c.text_secondary),
@@ -3665,21 +4361,20 @@ impl ColkeApp {
     }
 
     pub(crate) fn render_backdrop(&self, ctx: &egui::Context, id: egui::Id) {
+        self.render_backdrop_alpha(ctx, id, if self.settings.dark_mode { 175 } else { 110 });
+    }
+
+    fn render_backdrop_alpha(&self, ctx: &egui::Context, id: egui::Id, alpha: u8) {
         let screen_rect = ctx.content_rect();
         egui::Area::new(id)
             .order(egui::Order::Middle)
             .fixed_pos(screen_rect.min)
             .show(ctx, |ui| {
-                let _ = ui.allocate_response(screen_rect.size(), egui::Sense::click());
+                let _ = ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
                 ui.painter().rect_filled(
                     screen_rect,
                     0.0,
-                    Color32::from_rgba_unmultiplied(
-                        6,
-                        9,
-                        14,
-                        if self.settings.dark_mode { 175 } else { 110 },
-                    ),
+                    Color32::from_rgba_unmultiplied(6, 9, 14, alpha),
                 );
             });
     }
@@ -3885,8 +4580,8 @@ impl ColkeApp {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Hubungkan HP Android tanpa kabel USB (Android 11+ Wireless Debugging pada jaringan Wi-Fi yang sama).",
-                    "Connect Android wirelessly without a USB cable (Android 11+ Wireless Debugging on the same Wi-Fi).",
+                    "Hubungkan perangkat Android (HP, Tablet, STB, atau Car Head Unit) tanpa kabel USB pada jaringan Wi-Fi / LAN yang sama.",
+                    "Connect any Android device (Phone, Tablet, STB, or Car Head Unit) wirelessly over the same Wi-Fi / LAN.",
                 ))
                 .size(12.0)
                 .color(c.text_secondary),
@@ -4204,6 +4899,7 @@ impl ColkeApp {
 
             ui.horizontal_wrapped(|ui| {
                 for b in [
+                    UsbGuideBrand::CarHeadUnit,
                     UsbGuideBrand::Xiaomi,
                     UsbGuideBrand::Samsung,
                     UsbGuideBrand::OppoRealme,
@@ -4311,6 +5007,24 @@ impl ColkeApp {
                     ],
                     "Tips Infinix/Tecno/Itel: Gunakan kabel USB yang mendukung transfer data (bukan kabel charger saja), lalu pilih preset Transsion Safe Clean di ColkeApp!",
                     "Transsion tip: Use a data-capable USB cable (not charge-only), then pick the Transsion Safe Clean preset in ColkeApp!",
+                ),
+                UsbGuideBrand::CarHeadUnit => (
+                    &[
+                        "1. Di Head Unit (Android 14 / Pioneer / FYT / TS10): Settings → About Device → ketuk Build Number 7x (atau buka Factory Settings: 8888 / 3368 / 123456).",
+                        "2. Aktifkan 'USB Debugging' dan 'Wireless Debugging' (atau 'ADB over Network').",
+                        "3. Cara termudah di mobil: sambungkan laptop & Head Unit ke Hotspot HP yang sama → klik tombol Wi-Fi ADB di ColkeApp (Pair Android 14 atau IP:5555).",
+                        "4. Bila memakai kabel USB ganda: colok port USB OTG/CarPlay (4-pin) & ubah USB Mode ke 'Device' di Factory Settings.",
+                        "5. Setujui pop-up RSA di layar 9\"/10\" Head Unit. CarPlay, Android Auto, Radio FM, Bluetooth & tombol kemudi dikunci aman!",
+                    ],
+                    &[
+                        "1. On Head Unit (Android 14 / Pioneer / FYT / TS10): Settings → About Device → tap Build Number 7 times (or Factory Settings: 8888 / 3368 / 123456).",
+                        "2. Enable 'USB Debugging' and 'Wireless Debugging' (or 'ADB over Network').",
+                        "3. Easiest in-car method: connect laptop & Head Unit to the same phone hotspot → use ColkeApp Wi-Fi ADB (Android 14 Pair or IP:5555).",
+                        "4. If using dual-USB cable: plug into the OTG/CarPlay USB port (4-pin) & switch USB Mode to 'Device' in Factory Settings.",
+                        "5. Approve the RSA dialog on the 9\"/10\" Head Unit display. CarPlay, Android Auto, FM Radio, Bluetooth & SWC are hard-protected!",
+                    ],
+                    "Tips Car Head Unit: Setelah selesai debloat via kabel USB, kembalikan 'USB Mode' ke 'Host' agar flashdisk & USB CarPlay berfungsi normal.",
+                    "Car Head Unit tip: After USB debloating, switch 'USB Mode' back to 'Host' so USB drives & wired CarPlay work normally.",
                 ),
                 UsbGuideBrand::PixelStock => (
                     &[
@@ -4585,190 +5299,429 @@ impl ColkeApp {
     }
 
     fn render_update_available_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
-        if !self.show_update_modal {
-            return;
-        }
         let Some(info) = self.available_update().cloned() else {
             self.show_update_modal = false;
             return;
         };
+        if info.force_update {
+            // Mandatory update cannot be dismissed or hidden.
+            self.show_update_modal = true;
+        } else if !self.show_update_modal {
+            return;
+        }
 
         let c = self.colors();
         let lang = self.settings.language;
         let busy = self.is_busy();
-        self.render_backdrop(ctx, backdrop_id);
+        let forced = info.force_update;
+        if forced {
+            self.render_backdrop_alpha(
+                ctx,
+                backdrop_id,
+                if self.settings.dark_mode { 220 } else { 178 },
+            );
+        } else {
+            self.render_backdrop(ctx, backdrop_id);
+        }
 
         let mut close = false;
         let mut dismiss_forever = false;
+        let mut recheck_now = false;
+        let mut quit_app = false;
+        let mut open_downloaded: Option<PathBuf> = None;
         let mut trigger_download: Option<(String, String)> = None;
 
-        egui::Window::new(tr(
-            lang,
-            "Update ColkeApp Tersedia!",
-            "ColkeApp Update Available!",
-        ))
-        .order(egui::Order::Foreground)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(560.0)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                brand_emblem(ui, &c, 42.0);
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&info.release_name).size(17.0).strong());
-                        badge(
-                            ui,
-                            &format!("{} → {}", info.current_version, info.latest_tag),
-                            c.green,
-                            c.green_bg,
+        let win_title = if forced {
+            tr(
+                lang,
+                "Update Wajib Diperlukan — ColkeApp",
+                "Mandatory Update Required — ColkeApp",
+            )
+        } else {
+            tr(
+                lang,
+                "Update ColkeApp Tersedia!",
+                "ColkeApp Update Available!",
+            )
+        };
+
+        egui::Window::new(win_title)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(570.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    brand_emblem(ui, &c, 42.0);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&info.release_name).size(17.0).strong());
+                            if forced {
+                                badge(
+                                    ui,
+                                    tr(lang, "UPDATE WAJIB", "REQUIRED UPDATE"),
+                                    c.red,
+                                    c.red_bg,
+                                );
+                            }
+                            badge(
+                                ui,
+                                &format!("{} → {}", info.current_version, info.latest_tag),
+                                if forced { c.amber } else { c.green },
+                                if forced { c.amber_bg } else { c.green_bg },
+                            );
+                        });
+                        let mut meta_parts = Vec::new();
+                        if !info.published_at.is_empty() {
+                            meta_parts.push(format!(
+                                "{} {}",
+                                tr(lang, "Dirilis", "Published"),
+                                info.published_at
+                            ));
+                        }
+                        if let Some(min_v) = &info.min_required_version {
+                            meta_parts.push(format!(
+                                "{} {}",
+                                tr(lang, "Versi minimum:", "Min version:"),
+                                min_v
+                            ));
+                        }
+                        if !info.policy_source.is_empty() {
+                            meta_parts.push(info.policy_source.clone());
+                        }
+                        if meta_parts.is_empty() {
+                            meta_parts.push(
+                                tr(lang, "Rilis resmi ColkeApp", "Official ColkeApp Release")
+                                    .to_string(),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(meta_parts.join(" • "))
+                                .size(11.5)
+                                .color(c.muted),
                         );
                     });
-                    let date_note = if info.published_at.is_empty() {
-                        tr(lang, "Rilis resmi GitHub", "Official GitHub Release").to_string()
-                    } else {
-                        format!(
-                            "{} • {}",
-                            tr(lang, "Dirilis", "Published"),
-                            info.published_at
-                        )
-                    };
-                    ui.label(RichText::new(date_note).size(11.5).color(c.muted));
                 });
-            });
 
-            ui.add_space(10.0);
+                ui.add_space(10.0);
 
-            // Matched OS binary card
-            if let (Some(name), Some(url)) = (&info.asset_name, &info.asset_download_url) {
-                Frame::new()
-                    .fill(c.blue_bg)
-                    .stroke(Stroke::new(1.0, c.accent))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(12, 9))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            tool_icon(ui, ToolIconKind::BackupZip, 32.0, c.accent, c.bg_card, true);
-                            ui.add_space(4.0);
-                            ui.vertical(|ui| {
+                // Mandatory Force-Update Explanation Callout
+                if forced {
+                    let reason_txt = info
+                        .force_reason
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            tr(
+                                lang,
+                                "Versi ColkeApp yang terpasang sudah tidak didukung. Silakan perbarui ke versi terbaru untuk melanjutkan penggunaan, menikmati pembaruan paket layanan/promo, dan menjaga kompatibilitas.",
+                                "Your installed version of ColkeApp is no longer supported. Please update to the latest version to continue using the app and stay compatible with current plans and services.",
+                            )
+                        });
+                    Frame::new()
+                        .fill(c.red_bg)
+                        .stroke(Stroke::new(1.2, c.red))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Pembaruan ini wajib dipasang sebelum melanjutkan:",
+                                    "This update must be installed before continuing:",
+                                ))
+                                .size(11.5)
+                                .strong()
+                                .color(c.red),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(reason_txt).size(12.2).color(c.text));
+                        });
+                    ui.add_space(8.0);
+                }
+
+                // Post-download installation confirmation card (especially clear during Force Update)
+                if let Some(dl_path) = self.downloaded_update_path.clone() {
+                    let fname = dl_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("installer")
+                        .to_string();
+                    Frame::new()
+                        .fill(c.green_bg)
+                        .stroke(Stroke::new(1.1, c.green))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Installer berhasil diunduh ke Downloads!",
+                                            "Installer downloaded to Downloads!",
+                                        ))
+                                        .strong()
+                                        .size(12.0)
+                                        .color(c.green),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{fname} — {}",
+                                            tr(
+                                                lang,
+                                                "tutup ColkeApp ini lalu pasang versi terbaru.",
+                                                "close this ColkeApp window and install the new version.",
+                                            )
+                                        ))
+                                        .size(11.2)
+                                        .color(c.text_secondary),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .button(tr(lang, "Buka Folder", "Reveal File"))
+                                            .clicked()
+                                        {
+                                            open_downloaded = Some(dl_path);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+
+                // Matched OS binary card (or direct external update CTA if no matched GitHub asset)
+                if let (Some(name), Some(url)) = (&info.asset_name, &info.asset_download_url) {
+                    Frame::new()
+                        .fill(c.blue_bg)
+                        .stroke(Stroke::new(1.0, c.accent))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                tool_icon(
+                                    ui,
+                                    ToolIconKind::BackupZip,
+                                    32.0,
+                                    c.accent,
+                                    c.bg_card,
+                                    true,
+                                );
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Installer Cocok untuk Komputer Anda:",
+                                            "Matched Installer for Your Computer:",
+                                        ))
+                                        .size(11.0)
+                                        .color(c.accent)
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{name} ({})",
+                                            format_bytes(info.asset_size_bytes)
+                                        ))
+                                        .monospace()
+                                        .size(11.5)
+                                        .strong(),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let btn_lbl = if forced {
+                                            tr(lang, "Update Sekarang", "Update Now")
+                                        } else {
+                                            tr(lang, "Download Installer", "Download Installer")
+                                        };
+                                        if primary_button(
+                                            ui,
+                                            &c,
+                                            btn_lbl,
+                                            !busy,
+                                            c.accent_btn,
+                                        )
+                                        .clicked()
+                                        {
+                                            trigger_download = Some((url.clone(), name.clone()));
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(8.0);
+                } else if forced {
+                    Frame::new()
+                        .fill(c.blue_bg)
+                        .stroke(Stroke::new(1.0, c.accent))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(tr(
                                         lang,
-                                        "Installer Cocok untuk Komputer Anda:",
-                                        "Matched Installer for Your Computer:",
+                                        "Unduh versi terbaru melalui halaman resmi rilis / paket layanan:",
+                                        "Download the latest version from the official release / plan page:",
                                     ))
-                                    .size(11.0)
-                                    .color(c.accent)
-                                    .strong(),
+                                    .size(11.8)
+                                    .color(c.text),
                                 );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{name} ({})",
-                                        format_bytes(info.asset_size_bytes)
-                                    ))
-                                    .monospace()
-                                    .size(11.5)
-                                    .strong(),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if primary_button(
+                                            ui,
+                                            &c,
+                                            tr(lang, "Buka Halaman Update →", "Open Update Page →"),
+                                            true,
+                                            c.accent_btn,
+                                        )
+                                        .clicked()
+                                        {
+                                            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                                info.release_url.clone(),
+                                            ));
+                                        }
+                                    },
                                 );
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if primary_button(
-                                        ui,
-                                        &c,
-                                        tr(lang, "Download Installer", "Download Installer"),
-                                        !busy,
-                                        c.accent_btn,
-                                    )
-                                    .clicked()
-                                    {
-                                        trigger_download = Some((url.clone(), name.clone()));
-                                    }
-                                },
-                            );
                         });
-                    });
-                ui.add_space(8.0);
-            }
+                    ui.add_space(8.0);
+                }
 
-            // Release Notes from GitHub
-            ui.label(
-                RichText::new(tr(lang, "Catatan Rilis (GitHub):", "Release Notes (GitHub):"))
-                    .size(12.0)
-                    .strong()
-                    .color(c.text_secondary),
-            );
-            ui.add_space(4.0);
-            Frame::new()
-                .fill(c.bg_card_alt)
-                .stroke(Stroke::new(1.0, c.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
-                        let notes = if info.release_notes.is_empty() {
-                            tr(
-                                lang,
-                                "Buka halaman GitHub Releases untuk melihat daftar perubahan lengkap.",
-                                "Open GitHub Releases to view the full list of changes.",
-                            )
+                // Release Notes
+                if !info.release_notes.is_empty() || !forced {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Catatan Rilis:",
+                            "Release Notes:",
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(c.text_secondary),
+                    );
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .max_height(if forced { 145.0 } else { 190.0 })
+                                .show(ui, |ui| {
+                                    let notes = if info.release_notes.is_empty() {
+                                        tr(
+                                            lang,
+                                            "Buka halaman GitHub Releases untuk melihat daftar perubahan lengkap.",
+                                            "Open GitHub Releases to view the full list of changes.",
+                                        )
+                                    } else {
+                                        info.release_notes.as_str()
+                                    };
+                                    ui.label(
+                                        RichText::new(notes).size(12.0).color(c.text_secondary),
+                                    );
+                                });
+                        });
+                }
+
+                #[cfg(target_os = "macos")]
+                {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Tips macOS: Setelah drag ColkeApp.app baru ke Applications, jalankan `xattr -cr /Applications/ColkeApp.app` jika Gatekeeper muncul.",
+                            "macOS tip: After dragging the new ColkeApp.app to Applications, run `xattr -cr /Applications/ColkeApp.app` if prompted by Gatekeeper.",
+                        ))
+                        .size(11.0)
+                        .color(c.muted),
+                    );
+                }
+
+                if let Some(msg) = &self.busy_message {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(msg).size(11.5).strong().color(c.accent));
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.hyperlink_to(
+                        RichText::new(tr(
+                            lang,
+                            "Buka Halaman Update →",
+                            "Open Release Page →",
+                        ))
+                        .color(c.accent)
+                        .strong(),
+                        &info.release_url,
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if forced {
+                            if ui
+                                .button(tr(lang, "Keluar Aplikasi", "Quit ColkeApp"))
+                                .clicked()
+                            {
+                                quit_app = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    !busy && !self.update_check_in_flight,
+                                    egui::Button::new(tr(lang, "Cek Ulang", "Re-check")),
+                                )
+                                .clicked()
+                            {
+                                recheck_now = true;
+                            }
                         } else {
-                            info.release_notes.as_str()
-                        };
-                        ui.label(RichText::new(notes).size(12.0).color(c.text_secondary));
+                            if ui
+                                .button(tr(lang, "Ingatkan Nanti", "Remind Later"))
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            if ui
+                                .button(tr(lang, "Abaikan Versi Ini", "Skip This Version"))
+                                .clicked()
+                            {
+                                dismiss_forever = true;
+                                close = true;
+                            }
+                        }
                     });
-                });
-
-            #[cfg(target_os = "macos")]
-            {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(tr(
-                        lang,
-                        "Tips macOS: Setelah drag ColkeApp.app baru ke Applications, jalankan `xattr -cr /Applications/ColkeApp.app` jika Gatekeeper muncul.",
-                        "macOS tip: After dragging the new ColkeApp.app to Applications, run `xattr -cr /Applications/ColkeApp.app` if prompted by Gatekeeper.",
-                    ))
-                    .size(11.0)
-                    .color(c.muted),
-                );
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.hyperlink_to(
-                    RichText::new(tr(
-                        lang,
-                        "Buka GitHub Releases →",
-                        "Open GitHub Releases →",
-                    ))
-                    .color(c.accent)
-                    .strong(),
-                    &info.release_url,
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr(lang, "Ingatkan Nanti", "Remind Later")).clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .button(tr(lang, "Abaikan Versi Ini", "Skip This Version"))
-                        .clicked()
-                    {
-                        dismiss_forever = true;
-                        close = true;
-                    }
                 });
             });
-        });
 
-        if dismiss_forever {
+        if let Some(path) = open_downloaded {
+            reveal_in_file_manager(&path, true);
+        }
+        if !forced && dismiss_forever {
             self.settings.dismissed_update_tag = Some(info.latest_tag);
             self.persist_settings();
         }
-        if close {
+        if !forced && close {
             self.show_update_modal = false;
+        }
+        if recheck_now {
+            self.trigger_check_updates();
+        }
+        if quit_app {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if let Some((url, name)) = trigger_download {
             self.trigger_download_update_installer(url, name);
@@ -4979,7 +5932,15 @@ impl eframe::App for ColkeApp {
         }) {
             self.toggle_experimental_mode();
         }
-        if self.is_busy() || self.experimental_rom_checking {
+        if self.is_busy()
+            || self.experimental_rom_checking
+            || self.stb_catalog_loading
+            || self.stb_disks_loading
+            || self.stb_flash_busy
+            || self.stb_lan_scanning
+            || self.stb_ssh_probing
+            || self.stb_ssh_busy
+        {
             ui.ctx().request_repaint();
         } else {
             // Keep bottom-right live status clock ticking smoothly every second.
@@ -5103,6 +6064,14 @@ impl eframe::App for ColkeApp {
                         ui,
                         &c,
                         &mut self.active_tab,
+                        ActiveTab::Help,
+                        tr(lang, "Help / Panduan", "Help / Guide"),
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
                         ActiveTab::About,
                         tr(lang, "What's New", "What's New"),
                         None,
@@ -5177,8 +6146,8 @@ impl eframe::App for ColkeApp {
                             true,
                             tr(
                                 lang,
-                                "Hubungkan HP via Wireless ADB",
-                                "Connect phone over Wireless ADB",
+                                "Hubungkan perangkat (HP / Tablet / STB / Head Unit) via Wireless ADB",
+                                "Connect device (Phone / Tablet / STB / Head Unit) over Wireless ADB",
                             ),
                         ) {
                             self.show_wireless_modal = true;
@@ -5394,15 +6363,15 @@ impl eframe::App for ColkeApp {
                 });
         }
 
-        // 4. LEFT PERSISTENT PHONE PREVIEW + ANIMATED USB CABLE + LIVE REMOTE STAGE
+        // 4. LEFT PERSISTENT DEVICE PREVIEW (PHONE / TABLET / STB / HEAD UNIT) + LIVE REMOTE STAGE
         egui::Panel::left("colke_phone_stage")
             .resizable(false)
-            .exact_size(304.0)
+            .exact_size(324.0)
             .frame(
                 Frame::new()
                     .fill(c.bg_canvas)
                     .stroke(Stroke::new(1.0, c.border))
-                    .inner_margin(Margin::symmetric(16, 12)),
+                    .inner_margin(Margin::symmetric(14, 12)),
             )
             .show(ui, |ui| {
                 phone_stage::render(self, ui);
@@ -5422,27 +6391,47 @@ impl eframe::App for ColkeApp {
                     ui.add_space(10.0);
                 }
 
-                // Automatic GitHub Update Notification Banner (dismissible per session or per version)
+                // Automatic Update Notification Banner (dismissible for optional updates, non-dismissible if forced)
                 if let Some(upd) = self.available_update().cloned()
-                    && !self.hide_update_banner_session
-                    && self.settings.dismissed_update_tag.as_deref() != Some(upd.latest_tag.as_str())
+                    && (upd.force_update
+                        || (!self.hide_update_banner_session
+                            && self.settings.dismissed_update_tag.as_deref()
+                                != Some(upd.latest_tag.as_str())))
                 {
                     let mut dl_now: Option<(String, String)> = None;
                     let mut open_modal = false;
                     let mut skip_ver = false;
+                    let banner_fg = if upd.force_update { c.red } else { c.amber };
+                    let banner_bg = if upd.force_update { c.red_bg } else { c.amber_bg };
 
                     Frame::new()
-                        .fill(c.amber_bg)
-                        .stroke(Stroke::new(1.2, c.amber))
+                        .fill(banner_bg)
+                        .stroke(Stroke::new(1.2, banner_fg))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                tool_icon(ui, ToolIconKind::Bolt, 28.0, c.amber, c.bg_card, true);
+                                tool_icon(
+                                    ui,
+                                    ToolIconKind::Bolt,
+                                    28.0,
+                                    banner_fg,
+                                    c.bg_card,
+                                    true,
+                                );
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
-                                        badge(ui, "UPDATE TERSEDIA", c.amber, c.bg_card);
+                                        badge(
+                                            ui,
+                                            if upd.force_update {
+                                                tr(lang, "UPDATE WAJIB", "REQUIRED UPDATE")
+                                            } else {
+                                                "UPDATE TERSEDIA"
+                                            },
+                                            banner_fg,
+                                            c.bg_card,
+                                        );
                                         ui.label(
                                             RichText::new(format!(
                                                 "ColkeApp {} ({}: {})",
@@ -5462,32 +6451,49 @@ impl eframe::App for ColkeApp {
                                             );
                                         }
                                     });
-                                    ui.label(
-                                        RichText::new(tr(
+                                    let subtitle = if upd.force_update {
+                                        upd.force_reason.as_deref().unwrap_or_else(|| {
+                                            tr(
+                                                lang,
+                                                "Versi ini wajib diperbarui ke rilis terbaru sebelum melanjutkan.",
+                                                "This version must be updated to the latest release to continue.",
+                                            )
+                                        })
+                                    } else {
+                                        tr(
                                             lang,
-                                            "Rilis terbaru tersedia di GitHub. Klik Update untuk melihat catatan rilis & mengunduh installer otomatis.",
-                                            "A new GitHub release is ready. Click Update to view release notes & download the matched installer.",
-                                        ))
-                                        .size(11.5)
-                                        .color(c.text_secondary),
+                                            "Rilis terbaru tersedia. Klik Update untuk melihat catatan rilis & mengunduh installer otomatis.",
+                                            "A new release is ready. Click Update to view release notes & download the matched installer.",
+                                        )
+                                    };
+                                    ui.label(
+                                        RichText::new(subtitle)
+                                            .size(11.5)
+                                            .color(c.text_secondary),
                                     );
                                 });
 
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .small_button("✕")
-                                            .on_hover_text(tr(lang, "Tutup sesi ini", "Hide for this session"))
-                                            .clicked()
-                                        {
-                                            self.hide_update_banner_session = true;
-                                        }
-                                        if ui
-                                            .button(tr(lang, "Abaikan", "Skip"))
-                                            .clicked()
-                                        {
-                                            skip_ver = true;
+                                        if !upd.force_update {
+                                            if ui
+                                                .small_button("✕")
+                                                .on_hover_text(tr(
+                                                    lang,
+                                                    "Tutup sesi ini",
+                                                    "Hide for this session",
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.hide_update_banner_session = true;
+                                            }
+                                            if ui
+                                                .button(tr(lang, "Abaikan", "Skip"))
+                                                .clicked()
+                                            {
+                                                skip_ver = true;
+                                            }
                                         }
                                         if let (Some(name), Some(url)) =
                                             (&upd.asset_name, &upd.asset_download_url)
@@ -5507,7 +6513,11 @@ impl eframe::App for ColkeApp {
                                         if primary_button(
                                             ui,
                                             &c,
-                                            tr(lang, "Lihat & Update", "View & Update"),
+                                            if upd.force_update {
+                                                tr(lang, "Update Wajib", "Update Now")
+                                            } else {
+                                                tr(lang, "Lihat & Update", "View & Update")
+                                            },
                                             true,
                                             c.accent_btn,
                                         )
@@ -5521,7 +6531,7 @@ impl eframe::App for ColkeApp {
                         });
                     ui.add_space(10.0);
 
-                    if skip_ver {
+                    if !upd.force_update && skip_ver {
                         self.settings.dismissed_update_tag = Some(upd.latest_tag);
                         self.persist_settings();
                     }
@@ -5566,6 +6576,7 @@ impl eframe::App for ColkeApp {
                         experimental_view::render(self, ui)
                     }
                     ActiveTab::Experimental => device_view::render(self, ui),
+                    ActiveTab::Help => help_view::render(self, ui),
                     ActiveTab::About => about_view::render(self, ui),
                 }
             });
@@ -5578,15 +6589,20 @@ impl eframe::App for ColkeApp {
         }
 
         let scope = ui.scope_id();
-        self.render_confirmation_modal(ui.ctx(), scope.with("modal_confirm_bg"));
-        self.render_wireless_modal(ui.ctx(), scope.with("modal_wireless_bg"));
-        self.render_usb_guide_modal(ui.ctx(), scope.with("modal_usb_guide_bg"));
-        self.render_media_confirmation_modal(ui.ctx(), scope.with("modal_media_bg"));
-        self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
-        self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
-        self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
-        kpi_view::render_kpi_modal(self, ui.ctx(), scope.with("modal_kpi_bg"));
-        self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
+        if self.is_force_update_locked() {
+            // Mandatory Force Update locks out all other modals so the user cannot bypass it.
+            self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
+        } else {
+            self.render_confirmation_modal(ui.ctx(), scope.with("modal_confirm_bg"));
+            self.render_wireless_modal(ui.ctx(), scope.with("modal_wireless_bg"));
+            self.render_usb_guide_modal(ui.ctx(), scope.with("modal_usb_guide_bg"));
+            self.render_media_confirmation_modal(ui.ctx(), scope.with("modal_media_bg"));
+            self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
+            self.render_bug_report_modal(ui.ctx(), scope.with("modal_bug_report_bg"));
+            self.render_completion_summary_modal(ui.ctx(), scope.with("modal_summary_bg"));
+            kpi_view::render_kpi_modal(self, ui.ctx(), scope.with("modal_kpi_bg"));
+            self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
+        }
     }
 }
 
@@ -5777,17 +6793,26 @@ fn toggle_experimental_state(unlocked: bool, current_tab: ActiveTab) -> (bool, A
     }
 }
 
-/// Decides whether a silent background GitHub release check should automatically open
-/// the foreground "Update Available" modal dialog (at most once per release tag per session,
-/// and never for a tag the user explicitly skipped with "Abaikan Versi Ini").
+/// Decides whether a silent background update check should automatically open
+/// the foreground "Update Available" modal dialog:
+/// - Mandatory Force Updates (`force_update == true`) ALWAYS pop up, ignoring skip/auto-check settings.
+/// - Optional updates pop up at most once per release tag per session when `auto_check_updates` is on,
+///   and never for a tag the user explicitly skipped with "Abaikan Versi Ini".
 fn should_auto_popup_update_modal(
     is_newer: bool,
+    force_update: bool,
+    auto_check_updates: bool,
     latest_tag: &str,
     dismissed_tag: Option<&str>,
     already_prompted_tag: Option<&str>,
 ) -> bool {
-    is_newer
-        && !latest_tag.trim().is_empty()
+    if !is_newer || latest_tag.trim().is_empty() {
+        return false;
+    }
+    if force_update {
+        return true;
+    }
+    auto_check_updates
         && dismissed_tag != Some(latest_tag)
         && already_prompted_tag != Some(latest_tag)
 }
@@ -5798,10 +6823,14 @@ mod tests {
 
     #[test]
     fn auto_popup_update_modal_respects_dismiss_and_session_dedup() {
-        // First time a newer release is discovered in background -> pop up!
-        assert!(should_auto_popup_update_modal(true, "v1.5.2", None, None));
+        // First time an optional newer release is discovered in background -> pop up!
+        assert!(should_auto_popup_update_modal(
+            true, false, true, "v1.5.2", None, None
+        ));
         // Same release already prompted in this session -> do not spam modal again
         assert!(!should_auto_popup_update_modal(
+            true,
+            false,
             true,
             "v1.5.2",
             None,
@@ -5810,19 +6839,38 @@ mod tests {
         // User clicked "Abaikan Versi Ini" for v1.5.2 -> stay quiet for v1.5.2
         assert!(!should_auto_popup_update_modal(
             true,
+            false,
+            true,
             "v1.5.2",
             Some("v1.5.2"),
             None
         ));
+        // User turned off auto_check_updates -> optional updates stay quiet
+        assert!(!should_auto_popup_update_modal(
+            true, false, false, "v1.5.2", None, None
+        ));
+        // Mandatory Force Update ALWAYS pops up even if dismissed, already prompted, or auto-check disabled!
+        assert!(should_auto_popup_update_modal(
+            true,
+            true,
+            false,
+            "v2.0.0",
+            Some("v2.0.0"),
+            Some("v2.0.0")
+        ));
         // Later a newer v1.5.3 ships -> pop up again even though v1.5.2 was skipped
         assert!(should_auto_popup_update_modal(
+            true,
+            false,
             true,
             "v1.5.3",
             Some("v1.5.2"),
             Some("v1.5.2")
         ));
-        // Already up to date -> never pop up
-        assert!(!should_auto_popup_update_modal(false, "v1.5.2", None, None));
+        // Already up to date -> never pop up (even if force flag set)
+        assert!(!should_auto_popup_update_modal(
+            false, true, true, "v2.0.0", None, None
+        ));
     }
 
     #[test]

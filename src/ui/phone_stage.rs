@@ -1,13 +1,18 @@
-//! Signature Left Persistent Phone Preview Stage:
-//! - Realistic vector Android smartphone chassis with smooth animated USB-C insertion cue
-//!   when waiting for connection (Standby), snapped cable/Wi-Fi indicator when connected.
-//! - Toggleable **Device Info** vs **Live Remote** screen mirror right inside the bezel
-//!   with direct mouse tap, click-drag swipe, Android nav keys, text send, PNG snapshot,
-//!   and 1-click `scrcpy` (60fps) launch.
+//! Signature Left Persistent Device Stage:
+//! - Form-factor-aware vector hardware chassis matching the connected (or selected Standby) device:
+//!   - **Smartphone (`Phone`)**: Portrait anodized chassis with side keys, top camera pill & USB-C cable.
+//!   - **Tablet (`Tablet`)**: Slim-bezel landscape/portrait slate with edge keys, centered webcam & stylus bar.
+//!   - **Car Head Unit (`CarHeadUnit`)**: Wide 9"/10" double-DIN dashboard display with interactive left
+//!     capacitive touch strip (`⏻`, `⌂`, `◀`, `+`, `−`), chrome trim & CarPlay/AA/SWC engraving.
+//!   - **STB / Android TV Box (`Stb`)**: Widescreen 16:9 TV preview linked via HDMI to a sleek physical
+//!     Set-Top Box chassis with status LED, IR receiver window & `HDMI · LAN · USB · SD` micro-ports.
+//! - Toggleable **Device Info** (`Info HP` / `Info Tablet` / `Info STB` / `Info Head Unit`) vs
+//!   **Live Remote** screen mirror with direct click/tap, drag/swipe, nav dock, text send,
+//!   PNG snapshot, and 1-click `scrcpy` (60fps) launch.
 
 use crate::app::{ColkeApp, PhoneStageMode, SetupBrand};
 use crate::i18n::{Language, tr};
-use crate::models::{AdbConnectionState, CompatibilityStatus};
+use crate::models::{AdbConnectionState, CompatibilityStatus, DeviceFormFactor};
 use crate::remote::{TouchFeedback, map_screen_point};
 use crate::ui::{ThemeColors, badge, compat_colors, primary_button, status_dot};
 use egui::{
@@ -15,6 +20,22 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 use std::time::{Duration, Instant};
+
+struct HuTouchKey {
+    rect: Rect,
+    keycode: &'static str,
+    symbol: &'static str,
+    tooltip: &'static str,
+}
+
+struct HardwareStage {
+    chassis_rect: Rect,
+    screen_rect: Rect,
+    port_center: Pos2,
+    remote_top_inset: f32,
+    screen_radius: u8,
+    hu_touch_keys: Vec<HuTouchKey>,
+}
 
 pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let c = app.colors();
@@ -36,6 +57,13 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         .as_ref()
         .is_some_and(|d| d.serial.contains(':'));
     let adb_missing = app.adb_version_text.starts_with("Error:");
+
+    // Resolve active hardware form factor: detected device when present, else selected Standby preset.
+    let form_factor = app
+        .active_device_info
+        .as_ref()
+        .map(|d| d.form_factor)
+        .unwrap_or_else(|| app.setup_brand.form_factor());
 
     // Auto-stop live screen capture when device disconnects or user switches back to Info mode.
     if !connected_authorized || app.phone_stage_mode != PhoneStageMode::LiveRemote {
@@ -97,40 +125,103 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
         // 2. Mode switcher pill bar (only when connected & authorized)
         if connected_authorized {
-            render_mode_switcher(app, ui, &c, lang);
+            render_mode_switcher(app, ui, &c, lang, form_factor);
             ui.add_space(8.0);
         } else {
-            ui.add_space(16.0);
+            ui.add_space(12.0);
         }
 
-        // 3. Responsive Smartphone Chassis + Bottom Cable/Remote Dock
+        // 3. Adaptive Hardware Chassis (Phone / Tablet / Car Head Unit / STB+TV)
+        let avail_w = ui.available_width();
         let avail_h = ui.available_height();
         let in_live_remote =
             connected_authorized && app.phone_stage_mode == PhoneStageMode::LiveRemote;
-        let footer_reserve = if in_live_remote { 124.0 } else { 90.0 };
-        let phone_h = (avail_h - footer_reserve).clamp(320.0, 444.0);
-        let phone_w = (phone_h * 0.495).clamp(168.0, 222.0);
 
-        let (chassis_rect, screen_rect, port_center) =
-            paint_phone_chassis(ui, &c, Vec2::new(phone_w, phone_h));
+        let stage = match form_factor {
+            DeviceFormFactor::Phone => {
+                let footer_reserve = if in_live_remote { 126.0 } else { 90.0 };
+                let phone_h = (avail_h - footer_reserve).clamp(320.0, 440.0);
+                let phone_w = (phone_h * 0.495).clamp(168.0, 218.0);
+                paint_phone_chassis(ui, &c, Vec2::new(phone_w, phone_h))
+            }
+            DeviceFormFactor::Tablet => {
+                let live_portrait = in_live_remote
+                    && app.remote.device_width > 0
+                    && app.remote.device_height > app.remote.device_width;
+                if live_portrait {
+                    let tab_w = (avail_w * 0.78).clamp(198.0, 228.0);
+                    let tab_h = (tab_w * 1.38).clamp(274.0, (avail_h - 134.0).clamp(274.0, 332.0));
+                    paint_tablet_chassis(ui, &c, Vec2::new(tab_w, tab_h), true)
+                } else {
+                    ui.add_space(if in_live_remote { 8.0 } else { 18.0 });
+                    let tab_w = (avail_w - 8.0).clamp(236.0, 282.0);
+                    let tab_h = (tab_w * 0.72).clamp(174.0, 210.0);
+                    paint_tablet_chassis(ui, &c, Vec2::new(tab_w, tab_h), false)
+                }
+            }
+            DeviceFormFactor::CarHeadUnit => {
+                ui.add_space(if in_live_remote { 10.0 } else { 22.0 });
+                let hu_w = (avail_w - 4.0).clamp(244.0, 286.0);
+                let hu_h = (hu_w * 0.66).clamp(164.0, 194.0);
+                paint_car_head_unit_chassis(ui, &c, Vec2::new(hu_w, hu_h))
+            }
+            DeviceFormFactor::Stb => {
+                ui.add_space(if in_live_remote { 4.0 } else { 12.0 });
+                let tv_w = (avail_w - 4.0).clamp(244.0, 286.0);
+                let tv_h = (tv_w * 0.565).clamp(140.0, 164.0);
+                let stb_label = app
+                    .active_device_info
+                    .as_ref()
+                    .map(|d| {
+                        let m = d.model.trim();
+                        if m.is_empty() {
+                            "ANDROID TV BOX".to_string()
+                        } else {
+                            m.chars().take(14).collect::<String>().to_uppercase()
+                        }
+                    })
+                    .unwrap_or_else(|| "STB · ARMBIAN".to_string());
+                let led_col = if connected_authorized {
+                    Color32::from_rgb(76, 214, 150)
+                } else {
+                    Color32::from_rgb(232, 162, 54)
+                };
+                paint_stb_tv_chassis(ui, &c, Vec2::new(tv_w, tv_h), &stb_label, led_col)
+            }
+        };
 
+        // Interactive capacitive touch strip on Car Head Unit chassis
+        if !stage.hu_touch_keys.is_empty() {
+            handle_hu_capacitive_strip(app, ui, &stage.hu_touch_keys, connected_authorized);
+        }
+
+        // 4. Screen Content + Cable / Wi-Fi / Live Remote Controls Dock
         if in_live_remote {
-            render_live_remote_screen(app, ui, &c, lang, screen_rect);
+            render_live_remote_screen(app, ui, &c, lang, &stage, form_factor);
             ui.add_space(8.0);
-            render_remote_controls_dock(app, ui, &c, lang);
+            render_remote_controls_dock(app, ui, &c, lang, form_factor);
         } else if connected_authorized {
-            render_connected_info_screen(app, ui, &c, lang, screen_rect);
+            render_connected_info_screen(app, ui, &c, lang, stage.screen_rect, form_factor);
             if is_wireless {
-                paint_wireless_indicator(ui, &c, chassis_rect);
+                paint_wireless_indicator(ui, &c, stage.chassis_rect, form_factor);
             } else {
-                paint_usb_cable(ui, &c, port_center, CableState::Connected);
+                paint_usb_cable(ui, &c, stage.port_center, CableState::Connected);
+            }
+            if form_factor.is_landscape_preferred() {
+                ui.add_space(6.0);
+                render_hardware_identity_card(app, ui, &c, lang, form_factor);
             }
         } else if is_unauthorized {
-            render_unauthorized_screen(ui, lang, screen_rect);
-            paint_usb_cable(ui, &c, port_center, CableState::Unauthorized);
+            render_unauthorized_screen(ui, lang, stage.screen_rect, form_factor);
+            paint_usb_cable(ui, &c, stage.port_center, CableState::Unauthorized);
+            if form_factor.is_landscape_preferred() {
+                ui.add_space(6.0);
+                render_hardware_identity_card(app, ui, &c, lang, form_factor);
+            }
         } else {
             let brand = app.setup_brand;
-            let action = render_standby_screen(ui, lang, screen_rect, brand, adb_missing);
+            let action =
+                render_standby_screen(ui, lang, stage.screen_rect, brand, form_factor, adb_missing);
             if let Some(act) = action {
                 match act {
                     StandbyScreenAction::DownloadAdb => app.trigger_download_adb(),
@@ -138,7 +229,11 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                     StandbyScreenAction::Rescan => app.trigger_full_refresh(),
                 }
             }
-            paint_usb_cable(ui, &c, port_center, CableState::Waiting);
+            paint_usb_cable(ui, &c, stage.port_center, CableState::Waiting);
+            if form_factor.is_landscape_preferred() {
+                ui.add_space(6.0);
+                render_hardware_identity_card(app, ui, &c, lang, form_factor);
+            }
         }
     });
 }
@@ -156,7 +251,13 @@ enum CableState {
     Connected,
 }
 
-fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
+fn render_mode_switcher(
+    app: &mut ColkeApp,
+    ui: &mut Ui,
+    c: &ThemeColors,
+    lang: Language,
+    form_factor: DeviceFormFactor,
+) {
     let dark_pill_fill = if c.dark {
         Color32::from_rgb(30, 88, 66)
     } else {
@@ -176,8 +277,8 @@ fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
                 let remote_active = app.phone_stage_mode == PhoneStageMode::LiveRemote;
 
                 let info_btn = egui::Button::new(
-                    RichText::new(tr(lang, "Info HP", "Device"))
-                        .size(11.5)
+                    RichText::new(form_factor.info_tab_label(lang))
+                        .size(11.0)
                         .strong()
                         .color(if info_active {
                             on_dark
@@ -201,30 +302,24 @@ fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
                 } else {
                     "Live Remote"
                 };
-                let remote_btn = egui::Button::new(
-                    RichText::new(remote_lbl)
-                        .size(11.5)
-                        .strong()
-                        .color(if remote_active {
+                let remote_btn =
+                    egui::Button::new(RichText::new(remote_lbl).size(11.0).strong().color(
+                        if remote_active {
                             on_dark
                         } else {
                             c.text_secondary
-                        }),
-                )
-                .fill(if remote_active {
-                    dark_pill_fill
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(6));
+                        },
+                    ))
+                    .fill(if remote_active {
+                        dark_pill_fill
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
                 if ui
                     .add(remote_btn)
-                    .on_hover_text(tr(
-                        lang,
-                        "Preview layar HP live & kontrol langsung dengan klik/tap atau drag/swipe.",
-                        "Live phone screen preview with direct click/tap & drag/swipe control.",
-                    ))
+                    .on_hover_text(form_factor.live_remote_tooltip(lang))
                     .clicked()
                 {
                     app.phone_stage_mode = PhoneStageMode::LiveRemote;
@@ -235,7 +330,7 @@ fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
             let has_scrcpy = app.remote.scrcpy_binary.is_some();
             let scrcpy_btn = egui::Button::new(
                 RichText::new(if has_scrcpy { "▶ scrcpy" } else { "scrcpy" })
-                    .size(11.0)
+                    .size(10.8)
                     .strong()
                     .color(if has_scrcpy {
                         c.green
@@ -252,19 +347,7 @@ fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
 
             if ui
                 .add(scrcpy_btn)
-                .on_hover_text(if has_scrcpy {
-                    tr(
-                        lang,
-                        "Buka mirror layar 60fps via scrcpy (menggunakan ADB ColkeApp).",
-                        "Launch 60fps low-latency mirroring via scrcpy (reusing ColkeApp's ADB).",
-                    )
-                } else {
-                    tr(
-                        lang,
-                        "scrcpy belum terpasang — klik untuk melihat panduan instalasi cepat 1-baris.",
-                        "scrcpy not found — click for 1-line install instructions.",
-                    )
-                })
+                .on_hover_text(form_factor.scrcpy_tooltip(lang, has_scrcpy))
                 .clicked()
             {
                 app.trigger_launch_scrcpy();
@@ -273,17 +356,14 @@ fn render_mode_switcher(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
     });
 }
 
-/// Allocates and paints the realistic vector Android smartphone bezel, side keys,
-/// top camera pill, and USB-C charging port recess. Returns `(chassis_rect, inner_screen_rect, port_center)`.
-fn paint_phone_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> (Rect, Rect, Pos2) {
-    // Allocate slightly wider for protruding physical buttons
+/// Smartphone Chassis: Portrait anodized bezel, side volume/power keys, top camera pill & USB-C.
+fn paint_phone_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> HardwareStage {
     let alloc = Vec2::new(size.x + 10.0, size.y + 4.0);
     let (outer, _) = ui.allocate_exact_size(alloc, Sense::hover());
     let chassis = Rect::from_center_size(outer.center(), size);
     let screen = chassis.shrink(8.5);
     let p = ui.painter();
 
-    // Soft studio drop shadow
     let shadow_col = if c.dark {
         Color32::from_rgba_unmultiplied(0, 0, 0, 110)
     } else {
@@ -324,7 +404,7 @@ fn paint_phone_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> (Rect, Rect,
         StrokeKind::Inside,
     );
 
-    // Inner OLED screen background (matching the iconic deep forest-emerald display)
+    // Inner OLED display
     let oled_bg = Color32::from_rgb(27, 53, 45);
     p.rect_filled(screen, CornerRadius::same(21), oled_bg);
     p.rect_stroke(
@@ -351,7 +431,7 @@ fn paint_phone_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> (Rect, Rect,
         Color32::from_rgb(38, 66, 58),
     );
 
-    // Bottom USB-C charging port recess on bezel bottom edge
+    // Bottom USB-C charging port recess
     let port_center = Pos2::new(chassis.center().x, chassis.bottom());
     let port_slot = Rect::from_center_size(
         Pos2::new(port_center.x, chassis.bottom() - 2.0),
@@ -363,7 +443,594 @@ fn paint_phone_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> (Rect, Rect,
         Color32::from_rgb(12, 21, 18),
     );
 
-    (chassis, screen, port_center)
+    HardwareStage {
+        chassis_rect: chassis,
+        screen_rect: screen,
+        port_center,
+        remote_top_inset: 18.0,
+        screen_radius: 16,
+        hu_touch_keys: Vec::new(),
+    }
+}
+
+/// Tablet Chassis: Sleek symmetric slate (landscape or portrait) with top/side keys,
+/// centered bezel camera lens, magnetic stylus bar & quad speaker micro-grilles.
+fn paint_tablet_chassis(
+    ui: &mut Ui,
+    c: &ThemeColors,
+    size: Vec2,
+    is_portrait: bool,
+) -> HardwareStage {
+    let alloc = Vec2::new(size.x + 8.0, size.y + 8.0);
+    let (outer, _) = ui.allocate_exact_size(alloc, Sense::hover());
+    let chassis = Rect::from_center_size(outer.center(), size);
+    let screen = chassis.shrink(7.5);
+    let p = ui.painter();
+
+    let shadow_col = if c.dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 115)
+    } else {
+        Color32::from_rgba_unmultiplied(20, 42, 34, 34)
+    };
+    p.rect_filled(
+        chassis.translate(Vec2::new(0.0, 5.0)).expand(2.0),
+        CornerRadius::same(20),
+        shadow_col,
+    );
+
+    let btn_col = Color32::from_rgb(42, 66, 58);
+    if is_portrait {
+        // Right-edge power & volume keys in portrait tablet orientation
+        let vol_up = Rect::from_min_size(
+            Pos2::new(chassis.right(), chassis.top() + size.y * 0.16),
+            Vec2::new(3.0, 22.0),
+        );
+        let vol_dn = Rect::from_min_size(
+            Pos2::new(chassis.right(), chassis.top() + size.y * 0.25),
+            Vec2::new(3.0, 22.0),
+        );
+        let pwr = Rect::from_min_size(
+            Pos2::new(chassis.left() + 26.0, chassis.top() - 3.0),
+            Vec2::new(24.0, 3.0),
+        );
+        p.rect_filled(vol_up, CornerRadius::same(2), btn_col);
+        p.rect_filled(vol_dn, CornerRadius::same(2), btn_col);
+        p.rect_filled(pwr, CornerRadius::same(2), btn_col);
+    } else {
+        // Top-edge volume rocker + left-edge power button (Redmi Pad Pro / Galaxy Tab style)
+        let vol_up = Rect::from_min_size(
+            Pos2::new(chassis.left() + 28.0, chassis.top() - 3.0),
+            Vec2::new(22.0, 3.0),
+        );
+        let vol_dn = Rect::from_min_size(
+            Pos2::new(chassis.left() + 55.0, chassis.top() - 3.0),
+            Vec2::new(22.0, 3.0),
+        );
+        let pwr = Rect::from_min_size(
+            Pos2::new(chassis.left() - 3.0, chassis.top() + 24.0),
+            Vec2::new(3.0, 22.0),
+        );
+        p.rect_filled(vol_up, CornerRadius::same(2), btn_col);
+        p.rect_filled(vol_dn, CornerRadius::same(2), btn_col);
+        p.rect_filled(pwr, CornerRadius::same(2), btn_col);
+
+        // Subtle magnetic stylus dock strip along top-right frame edge
+        let stylus = Rect::from_min_size(
+            Pos2::new(chassis.right() - 78.0, chassis.top() + 1.0),
+            Vec2::new(48.0, 2.2),
+        );
+        p.rect_filled(
+            stylus,
+            CornerRadius::same(1),
+            Color32::from_rgb(76, 108, 96),
+        );
+    }
+
+    // Brushed aluminum-slate outer frame
+    let bezel_fill = Color32::from_rgb(24, 41, 36);
+    let bezel_rim = Color32::from_rgb(72, 102, 92);
+    p.rect_filled(chassis, CornerRadius::same(17), bezel_fill);
+    p.rect_stroke(
+        chassis,
+        CornerRadius::same(17),
+        Stroke::new(1.8, bezel_rim),
+        StrokeKind::Inside,
+    );
+
+    // Inner display glass
+    let oled_bg = Color32::from_rgb(26, 52, 44);
+    p.rect_filled(screen, CornerRadius::same(11), oled_bg);
+    p.rect_stroke(
+        screen,
+        CornerRadius::same(11),
+        Stroke::new(1.0, Color32::from_rgb(14, 28, 23)),
+        StrokeKind::Inside,
+    );
+
+    // Centered pinpoint front webcam + sensor in the slim top bezel
+    let cam_y = chassis.top() + 3.8;
+    p.circle_filled(
+        Pos2::new(chassis.center().x, cam_y),
+        2.1,
+        Color32::from_rgb(12, 22, 18),
+    );
+    p.circle_filled(
+        Pos2::new(chassis.center().x, cam_y),
+        1.1,
+        Color32::from_rgb(56, 106, 92),
+    );
+    p.circle_filled(
+        Pos2::new(chassis.center().x + 9.0, cam_y),
+        1.1,
+        Color32::from_rgb(38, 66, 56),
+    );
+
+    // Quad speaker micro-grilles on left & right edges (landscape)
+    if !is_portrait {
+        let spk_col = Color32::from_rgb(54, 80, 71);
+        for dy in [-34.0_f32, -28.0, 28.0, 34.0] {
+            p.circle_filled(
+                Pos2::new(chassis.left() + 3.5, chassis.center().y + dy),
+                1.0,
+                spk_col,
+            );
+            p.circle_filled(
+                Pos2::new(chassis.right() - 3.5, chassis.center().y + dy),
+                1.0,
+                spk_col,
+            );
+        }
+    }
+
+    // Bottom USB-C port recess
+    let port_center = Pos2::new(chassis.center().x, chassis.bottom());
+    let port_slot = Rect::from_center_size(
+        Pos2::new(port_center.x, chassis.bottom() - 2.0),
+        Vec2::new(20.0, 3.2),
+    );
+    p.rect_filled(
+        port_slot,
+        CornerRadius::same(2),
+        Color32::from_rgb(12, 20, 17),
+    );
+
+    HardwareStage {
+        chassis_rect: chassis,
+        screen_rect: screen,
+        port_center,
+        remote_top_inset: 3.0,
+        screen_radius: 9,
+        hu_touch_keys: Vec::new(),
+    }
+}
+
+/// Car Head Unit Chassis: 9"/10" Double-DIN automotive touchscreen fascia with brushed bezel,
+/// interactive left-edge capacitive touch column (`⏻`, `⌂`, `◀`, `+`, `−`), bottom chrome trim
+/// & `CARPLAY · ANDROID AUTO · FM · SWC` micro-engraving.
+fn paint_car_head_unit_chassis(ui: &mut Ui, c: &ThemeColors, size: Vec2) -> HardwareStage {
+    let alloc = Vec2::new(size.x + 6.0, size.y + 10.0);
+    let (outer, _) = ui.allocate_exact_size(alloc, Sense::hover());
+    let chassis = Rect::from_center_size(Pos2::new(outer.center().x, outer.center().y - 1.0), size);
+    let p = ui.painter();
+
+    // Subtle Double-DIN dashboard mounting housing shadow
+    let mount_shadow = Rect::from_center_size(
+        Pos2::new(chassis.center().x, chassis.bottom() + 2.0),
+        Vec2::new(size.x * 0.72, 10.0),
+    );
+    p.rect_filled(
+        mount_shadow,
+        CornerRadius::same(4),
+        Color32::from_rgb(18, 28, 25),
+    );
+
+    let shadow_col = if c.dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 125)
+    } else {
+        Color32::from_rgba_unmultiplied(20, 40, 34, 42)
+    };
+    p.rect_filled(
+        chassis.translate(Vec2::new(0.0, 5.0)).expand(2.0),
+        CornerRadius::same(14),
+        shadow_col,
+    );
+
+    // Matte piano-black / gunmetal automotive fascia
+    let fascia_fill = Color32::from_rgb(20, 30, 28);
+    let fascia_rim = Color32::from_rgb(76, 98, 92);
+    p.rect_filled(chassis, CornerRadius::same(11), fascia_fill);
+    p.rect_stroke(
+        chassis,
+        CornerRadius::same(11),
+        Stroke::new(1.6, fascia_rim),
+        StrokeKind::Inside,
+    );
+
+    // Subtle brushed silver metallic trim line along bottom chin
+    let chin_h = 15.0;
+    let strip_w = 25.0;
+    let chin_top = chassis.bottom() - chin_h;
+    p.line_segment(
+        [
+            Pos2::new(chassis.left() + 8.0, chin_top),
+            Pos2::new(chassis.right() - 8.0, chin_top),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(128, 162, 150, 85)),
+    );
+    p.text(
+        Pos2::new(chassis.center().x + 8.0, chin_top + chin_h * 0.52),
+        Align2::CENTER_CENTER,
+        "CARPLAY · ANDROID AUTO · FM · SWC",
+        FontId::monospace(7.5),
+        Color32::from_rgb(120, 150, 140),
+    );
+
+    // Left capacitive glass touch strip column
+    let strip_rect = Rect::from_min_max(
+        Pos2::new(chassis.left() + 3.0, chassis.top() + 4.0),
+        Pos2::new(chassis.left() + 3.0 + strip_w, chin_top - 2.0),
+    );
+    p.rect_filled(
+        strip_rect,
+        CornerRadius::same(5),
+        Color32::from_rgb(15, 24, 22),
+    );
+    // Separator hairline between touch strip and main screen
+    p.line_segment(
+        [
+            Pos2::new(strip_rect.right() + 1.5, strip_rect.top() + 4.0),
+            Pos2::new(strip_rect.right() + 1.5, strip_rect.bottom() - 4.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(38, 56, 50)),
+    );
+
+    // MIC + RST pinholes at top of capacitive strip
+    let mic_y = strip_rect.top() + 7.0;
+    p.circle_filled(
+        Pos2::new(strip_rect.center().x - 5.0, mic_y),
+        1.3,
+        Color32::from_rgb(66, 94, 86),
+    );
+    p.circle_filled(
+        Pos2::new(strip_rect.center().x + 5.0, mic_y),
+        1.1,
+        Color32::from_rgb(50, 74, 66),
+    );
+    p.text(
+        Pos2::new(strip_rect.center().x, mic_y + 7.0),
+        Align2::CENTER_CENTER,
+        "MIC",
+        FontId::monospace(5.8),
+        Color32::from_rgb(90, 118, 108),
+    );
+
+    // 5 backlit capacitive touch buttons (Power, Home, Back, Vol+, Vol-)
+    let keys_spec: [(&str, &str, &str); 5] = [
+        ("KEYCODE_POWER", "⏻", "Power / Mute (KEYCODE_POWER)"),
+        ("KEYCODE_HOME", "⌂", "Home (KEYCODE_HOME)"),
+        ("KEYCODE_BACK", "◀", "Back (KEYCODE_BACK)"),
+        ("KEYCODE_VOLUME_UP", "+", "Volume + (KEYCODE_VOLUME_UP)"),
+        ("KEYCODE_VOLUME_DOWN", "−", "Volume − (KEYCODE_VOLUME_DOWN)"),
+    ];
+    let keys_top = strip_rect.top() + 20.0;
+    let keys_avail_h = (strip_rect.bottom() - keys_top - 4.0).max(80.0);
+    let step_h = keys_avail_h / keys_spec.len() as f32;
+    let mut hu_touch_keys = Vec::with_capacity(keys_spec.len());
+    for (idx, (keycode, symbol, tooltip)) in keys_spec.iter().enumerate() {
+        let cy = keys_top + step_h * (idx as f32 + 0.5);
+        let k_rect = Rect::from_center_size(
+            Pos2::new(strip_rect.center().x, cy),
+            Vec2::new(strip_w - 4.0, (step_h - 3.0).clamp(16.0, 24.0)),
+        );
+        hu_touch_keys.push(HuTouchKey {
+            rect: k_rect,
+            keycode,
+            symbol,
+            tooltip,
+        });
+    }
+
+    // Main widescreen IPS touchscreen panel
+    let screen = Rect::from_min_max(
+        Pos2::new(strip_rect.right() + 4.5, chassis.top() + 5.5),
+        Pos2::new(chassis.right() - 5.5, chin_top - 4.5),
+    );
+    let oled_bg = Color32::from_rgb(26, 51, 43);
+    p.rect_filled(screen, CornerRadius::same(6), oled_bg);
+    p.rect_stroke(
+        screen,
+        CornerRadius::same(6),
+        Stroke::new(1.0, Color32::from_rgb(12, 24, 20)),
+        StrokeKind::Inside,
+    );
+
+    // Bottom Dual-USB / Harness ADB port recess
+    let port_center = Pos2::new(chassis.center().x, chassis.bottom());
+    let port_slot = Rect::from_center_size(
+        Pos2::new(port_center.x, chassis.bottom() - 2.0),
+        Vec2::new(22.0, 3.2),
+    );
+    p.rect_filled(
+        port_slot,
+        CornerRadius::same(2),
+        Color32::from_rgb(10, 18, 16),
+    );
+
+    HardwareStage {
+        chassis_rect: chassis,
+        screen_rect: screen,
+        port_center,
+        remote_top_inset: 2.5,
+        screen_radius: 5,
+        hu_touch_keys,
+    }
+}
+
+fn handle_hu_capacitive_strip(
+    app: &mut ColkeApp,
+    ui: &mut Ui,
+    keys: &[HuTouchKey],
+    connected_authorized: bool,
+) {
+    let p = ui.painter();
+    let serial = app.selected_serial.clone();
+
+    for (idx, k) in keys.iter().enumerate() {
+        let resp = ui.interact(
+            k.rect,
+            ui.scope_id().with(("hu_cap_key", idx)),
+            if connected_authorized {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let hovered = resp.hovered() && connected_authorized;
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            p.rect_filled(
+                k.rect,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(76, 214, 150, 48),
+            );
+        }
+        let col = if hovered {
+            Color32::from_rgb(112, 240, 180)
+        } else if connected_authorized {
+            Color32::from_rgb(174, 214, 198)
+        } else {
+            Color32::from_rgb(116, 146, 136)
+        };
+        p.text(
+            k.rect.center(),
+            Align2::CENTER_CENTER,
+            k.symbol,
+            FontId::proportional(10.5),
+            col,
+        );
+        let clicked = resp.on_hover_text(k.tooltip).clicked();
+        if clicked
+            && connected_authorized
+            && let Some(ser) = &serial
+        {
+            app.remote
+                .send_keyevent(app.adb.binary.clone(), ser.clone(), k.keycode);
+        }
+    }
+}
+
+/// STB / Android TV Box Chassis: Cohesive 16:9 TV monitor preview connected via vertical HDMI
+/// link down to a matte-black physical Set-Top Box unit (status LED, IR eye, port strip).
+fn paint_stb_tv_chassis(
+    ui: &mut Ui,
+    c: &ThemeColors,
+    tv_size: Vec2,
+    stb_label: &str,
+    led_col: Color32,
+) -> HardwareStage {
+    let stand_h = 9.0;
+    let hdmi_gap = 15.0;
+    let stb_h = 36.0;
+    let total_h = tv_size.y + stand_h + hdmi_gap + stb_h + 6.0;
+    let alloc = Vec2::new(tv_size.x + 6.0, total_h);
+    let (outer, _) = ui.allocate_exact_size(alloc, Sense::hover());
+    let p = ui.painter();
+
+    let shadow_col = if c.dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 118)
+    } else {
+        Color32::from_rgba_unmultiplied(20, 42, 34, 36)
+    };
+
+    // --- A. Top 16:9 TV / Monitor ---
+    let tv_rect = Rect::from_min_size(
+        Pos2::new(outer.center().x - tv_size.x * 0.5, outer.top() + 2.0),
+        tv_size,
+    );
+    p.rect_filled(
+        tv_rect.translate(Vec2::new(0.0, 4.0)).expand(1.5),
+        CornerRadius::same(10),
+        shadow_col,
+    );
+    p.rect_filled(
+        tv_rect,
+        CornerRadius::same(8),
+        Color32::from_rgb(20, 32, 28),
+    );
+    p.rect_stroke(
+        tv_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.4, Color32::from_rgb(64, 90, 82)),
+        StrokeKind::Inside,
+    );
+
+    let screen = Rect::from_min_max(
+        Pos2::new(tv_rect.left() + 5.0, tv_rect.top() + 5.0),
+        Pos2::new(tv_rect.right() - 5.0, tv_rect.bottom() - 8.5),
+    );
+    p.rect_filled(screen, CornerRadius::same(4), Color32::from_rgb(25, 50, 42));
+    p.rect_stroke(
+        screen,
+        CornerRadius::same(4),
+        Stroke::new(0.9, Color32::from_rgb(12, 24, 20)),
+        StrokeKind::Inside,
+    );
+    // Tiny centered TV status dot on lower bezel lip
+    p.circle_filled(
+        Pos2::new(tv_rect.center().x, tv_rect.bottom() - 4.0),
+        1.5,
+        led_col,
+    );
+
+    // Minimalist TV stand neck & foot
+    let neck = Rect::from_min_size(
+        Pos2::new(tv_rect.center().x - 10.0, tv_rect.bottom()),
+        Vec2::new(20.0, 6.0),
+    );
+    let foot = Rect::from_min_size(
+        Pos2::new(tv_rect.center().x - 36.0, neck.bottom() - 1.0),
+        Vec2::new(72.0, 3.5),
+    );
+    p.rect_filled(neck, CornerRadius::same(1), Color32::from_rgb(44, 62, 56));
+    p.rect_filled(foot, CornerRadius::same(2), Color32::from_rgb(62, 86, 78));
+
+    // --- B. Vertical HDMI link from TV down to STB Box ---
+    let stb_w = (tv_size.x * 0.78).clamp(186.0, 224.0);
+    let stb_top = foot.bottom() + hdmi_gap;
+    let stb_rect = Rect::from_min_size(
+        Pos2::new(outer.center().x - stb_w * 0.5, stb_top),
+        Vec2::new(stb_w, stb_h),
+    );
+
+    p.line_segment(
+        [
+            Pos2::new(outer.center().x, foot.bottom()),
+            Pos2::new(outer.center().x, stb_rect.top()),
+        ],
+        Stroke::new(2.0, Color32::from_rgb(64, 118, 98)),
+    );
+    let hdmi_pill = Rect::from_center_size(
+        Pos2::new(outer.center().x, (foot.bottom() + stb_rect.top()) * 0.5),
+        Vec2::new(34.0, 12.0),
+    );
+    p.rect_filled(
+        hdmi_pill,
+        CornerRadius::same(4),
+        Color32::from_rgb(24, 48, 40),
+    );
+    p.rect_stroke(
+        hdmi_pill,
+        CornerRadius::same(4),
+        Stroke::new(0.8, Color32::from_rgb(76, 152, 122)),
+        StrokeKind::Inside,
+    );
+    p.text(
+        hdmi_pill.center(),
+        Align2::CENTER_CENTER,
+        "HDMI",
+        FontId::monospace(7.2),
+        Color32::from_rgb(176, 224, 206),
+    );
+
+    // --- C. Physical Set-Top Box Enclosure ---
+    p.rect_filled(
+        stb_rect.translate(Vec2::new(0.0, 3.5)).expand(1.0),
+        CornerRadius::same(8),
+        shadow_col,
+    );
+    // Tiny rubber feet under STB
+    for fx in [stb_rect.left() + 14.0, stb_rect.right() - 26.0] {
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(fx, stb_rect.bottom() - 0.5), Vec2::new(12.0, 2.5)),
+            CornerRadius::same(1),
+            Color32::from_rgb(16, 24, 22),
+        );
+    }
+    p.rect_filled(
+        stb_rect,
+        CornerRadius::same(7),
+        Color32::from_rgb(22, 34, 30),
+    );
+    p.rect_stroke(
+        stb_rect,
+        CornerRadius::same(7),
+        Stroke::new(1.3, Color32::from_rgb(66, 94, 84)),
+        StrokeKind::Inside,
+    );
+    // Top chamfer highlight line on STB front
+    p.line_segment(
+        [
+            Pos2::new(stb_rect.left() + 8.0, stb_rect.top() + 3.0),
+            Pos2::new(stb_rect.right() - 8.0, stb_rect.top() + 3.0),
+        ],
+        Stroke::new(0.8, Color32::from_rgba_unmultiplied(142, 182, 168, 65)),
+    );
+
+    // Glowing front power LED
+    let led_pos = Pos2::new(stb_rect.left() + 13.0, stb_rect.center().y + 1.0);
+    p.circle_filled(
+        led_pos,
+        5.5,
+        Color32::from_rgba_unmultiplied(led_col.r(), led_col.g(), led_col.b(), 65),
+    );
+    p.circle_filled(led_pos, 2.6, led_col);
+
+    // Translucent IR receiver window
+    let ir_box = Rect::from_center_size(
+        Pos2::new(stb_rect.left() + 31.0, stb_rect.center().y + 1.0),
+        Vec2::new(15.0, 9.0),
+    );
+    p.rect_filled(ir_box, CornerRadius::same(3), Color32::from_rgb(11, 18, 16));
+    p.rect_stroke(
+        ir_box,
+        CornerRadius::same(3),
+        Stroke::new(0.7, Color32::from_rgb(50, 74, 66)),
+        StrokeKind::Inside,
+    );
+    p.text(
+        ir_box.center(),
+        Align2::CENTER_CENTER,
+        "IR",
+        FontId::monospace(6.2),
+        Color32::from_rgb(116, 148, 138),
+    );
+
+    // STB Hardware label + right-side micro ports
+    p.text(
+        Pos2::new(stb_rect.left() + 45.0, stb_rect.top() + 13.0),
+        Align2::LEFT_CENTER,
+        stb_label,
+        FontId::monospace(8.5),
+        Color32::from_rgb(218, 238, 230),
+    );
+    p.text(
+        Pos2::new(stb_rect.left() + 45.0, stb_rect.bottom() - 10.0),
+        Align2::LEFT_CENTER,
+        "HDMI · LAN · USB · SD",
+        FontId::monospace(6.8),
+        Color32::from_rgb(122, 158, 146),
+    );
+
+    // Bottom ADB / USB / LAN port recess on STB enclosure
+    let port_center = Pos2::new(stb_rect.center().x, stb_rect.bottom());
+    let port_slot = Rect::from_center_size(
+        Pos2::new(port_center.x, stb_rect.bottom() - 1.5),
+        Vec2::new(20.0, 3.0),
+    );
+    p.rect_filled(
+        port_slot,
+        CornerRadius::same(2),
+        Color32::from_rgb(10, 18, 15),
+    );
+
+    HardwareStage {
+        chassis_rect: stb_rect,
+        screen_rect: screen,
+        port_center,
+        remote_top_inset: 2.0,
+        screen_radius: 3,
+        hu_touch_keys: Vec::new(),
+    }
 }
 
 fn render_standby_screen(
@@ -371,6 +1038,7 @@ fn render_standby_screen(
     lang: Language,
     screen: Rect,
     brand: SetupBrand,
+    form_factor: DeviceFormFactor,
     adb_missing: bool,
 ) -> Option<StandbyScreenAction> {
     let t = ui.input(|i| i.time);
@@ -378,11 +1046,148 @@ fn render_standby_screen(
 
     let pulse = ((t * 2.8).sin() * 0.5 + 0.5) as f32;
     let p = ui.painter();
+    let is_landscape = screen.width() > screen.height() * 1.05;
 
-    // 1. Pulsing amber `• STANDBY` header
-    let status_y = screen.top() + screen.height() * 0.21;
     let dot_col = Color32::from_rgb(232, 162, 54);
     let glow_alpha = (50.0 + pulse * 85.0) as u8;
+    let dots = match ((t * 1.8) as usize) % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    let pill_label = if adb_missing {
+        tr(lang, "UNDUH ADB", "DOWNLOAD ADB")
+    } else {
+        tr(lang, "PANDUAN USB", "USB SETUP")
+    };
+    let wait_txt = if adb_missing {
+        tr(lang, "ADB belum terpasang", "ADB not installed")
+    } else {
+        match form_factor {
+            DeviceFormFactor::CarHeadUnit => {
+                tr(lang, "Menunggu Wi-Fi / Dual-USB", "Waiting for Wi-Fi / USB")
+            }
+            DeviceFormFactor::Stb => tr(lang, "Menunggu LAN / USB ADB", "Waiting for LAN / USB"),
+            _ => tr(lang, "Menunggu kabel USB", "Waiting for USB port"),
+        }
+    };
+
+    if is_landscape {
+        // --- Sleek Horizontal Standby Screen (Tablet / Car Head Unit / STB TV) ---
+        let status_y = screen.top() + 15.0;
+        let header_txt = format!("STANDBY · {}", form_factor.standby_tag());
+        let dot_x =
+            (screen.center().x - (header_txt.len() as f32 * 3.1) - 8.0).max(screen.left() + 14.0);
+        p.circle_filled(
+            Pos2::new(dot_x, status_y),
+            4.5,
+            Color32::from_rgba_unmultiplied(232, 162, 54, glow_alpha),
+        );
+        p.circle_filled(Pos2::new(dot_x, status_y), 2.5, dot_col);
+        p.text(
+            Pos2::new(screen.center().x + 4.0, status_y),
+            Align2::CENTER_CENTER,
+            header_txt,
+            FontId::monospace(9.5),
+            dot_col,
+        );
+
+        let wordmark_y = screen.top() + screen.height() * 0.40;
+        let wordmark = brand.phone_wordmark();
+        let wm_size = if wordmark.len() >= 11 { 17.5 } else { 21.0 };
+        p.text(
+            Pos2::new(screen.center().x, wordmark_y),
+            Align2::CENTER_CENTER,
+            wordmark,
+            FontId::proportional(wm_size),
+            Color32::from_rgb(240, 248, 244),
+        );
+        let uw = (screen.width() * 0.28).clamp(40.0, 64.0);
+        p.line_segment(
+            [
+                Pos2::new(screen.center().x - uw * 0.5, wordmark_y + 15.0),
+                Pos2::new(screen.center().x + uw * 0.5, wordmark_y + 15.0),
+            ],
+            Stroke::new(1.3, Color32::from_rgba_unmultiplied(128, 178, 158, 110)),
+        );
+
+        // Compact CTA button centered in lower middle
+        let pill_rect = Rect::from_center_size(
+            Pos2::new(screen.center().x, screen.bottom() - 40.0),
+            Vec2::new((screen.width() * 0.52).clamp(108.0, 142.0), 24.0),
+        );
+        let pill_resp = ui.interact(
+            pill_rect,
+            ui.scope_id().with("phone_standby_cta"),
+            Sense::click(),
+        );
+        if pill_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let pill_bg = if pill_resp.hovered() {
+            Color32::from_rgba_unmultiplied(64, 114, 96, 170)
+        } else {
+            Color32::from_rgba_unmultiplied(44, 80, 68, 130)
+        };
+        let pill_stroke = if adb_missing {
+            dot_col
+        } else {
+            Color32::from_rgba_unmultiplied(166, 206, 190, 140)
+        };
+        p.rect_filled(pill_rect, CornerRadius::same(6), pill_bg);
+        p.rect_stroke(
+            pill_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, pill_stroke),
+            StrokeKind::Inside,
+        );
+        p.text(
+            pill_rect.center(),
+            Align2::CENTER_CENTER,
+            pill_label,
+            FontId::monospace(9.8),
+            Color32::from_rgb(232, 244, 238),
+        );
+
+        let scan_rect = Rect::from_center_size(
+            Pos2::new(screen.center().x, screen.bottom() - 14.0),
+            Vec2::new(screen.width() * 0.88, 18.0),
+        );
+        let scan_resp = ui.interact(
+            scan_rect,
+            ui.scope_id().with("phone_standby_rescan"),
+            Sense::click(),
+        );
+        if scan_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        p.text(
+            scan_rect.center(),
+            Align2::CENTER_CENTER,
+            format!("{wait_txt}{dots}"),
+            FontId::proportional(9.8),
+            if scan_resp.hovered() {
+                dot_col
+            } else {
+                Color32::from_rgb(162, 192, 180)
+            },
+        );
+
+        if pill_resp.clicked() {
+            return Some(if adb_missing {
+                StandbyScreenAction::DownloadAdb
+            } else {
+                StandbyScreenAction::OpenUsbGuide
+            });
+        } else if scan_resp.clicked() {
+            return Some(StandbyScreenAction::Rescan);
+        }
+        return None;
+    }
+
+    // --- Portrait Standby Screen (Smartphone) ---
+    let status_y = screen.top() + screen.height() * 0.21;
     let dot_pos = Pos2::new(screen.center().x - 36.0, status_y);
     p.circle_filled(
         dot_pos,
@@ -398,7 +1203,6 @@ fn render_standby_screen(
         dot_col,
     );
 
-    // 2. Crisp Brand Wordmark centered inside the phone screen (reacts to right-hand brand grid!)
     let wordmark_y = screen.top() + screen.height() * 0.42;
     let wordmark = brand.phone_wordmark();
     let wordmark_size = if wordmark.len() >= 9 { 21.0 } else { 27.0 };
@@ -409,7 +1213,6 @@ fn render_standby_screen(
         FontId::proportional(wordmark_size),
         Color32::from_rgb(240, 248, 244),
     );
-    // Subtle hairline accent underline beneath wordmark
     let uw = (screen.width() * 0.26).clamp(32.0, 52.0);
     p.line_segment(
         [
@@ -419,7 +1222,6 @@ fn render_standby_screen(
         Stroke::new(1.5, Color32::from_rgba_unmultiplied(128, 178, 158, 110)),
     );
 
-    // 3. Interactive pill button centered in lower-middle of screen (`USB SETUP` / `DOWNLOAD ADB`)
     let pill_rect = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.68),
         Vec2::new((screen.width() * 0.66).clamp(108.0, 140.0), 30.0),
@@ -438,7 +1240,7 @@ fn render_standby_screen(
         Color32::from_rgba_unmultiplied(44, 80, 68, 130)
     };
     let pill_stroke = if adb_missing {
-        Color32::from_rgb(232, 162, 54)
+        dot_col
     } else {
         Color32::from_rgba_unmultiplied(166, 206, 190, 140)
     };
@@ -449,11 +1251,6 @@ fn render_standby_screen(
         Stroke::new(1.0, pill_stroke),
         StrokeKind::Inside,
     );
-    let pill_label = if adb_missing {
-        tr(lang, "UNDUH ADB", "DOWNLOAD ADB")
-    } else {
-        tr(lang, "PANDUAN USB", "USB SETUP")
-    };
     p.text(
         pill_rect.center(),
         Align2::CENTER_CENTER,
@@ -462,18 +1259,6 @@ fn render_standby_screen(
         Color32::from_rgb(232, 244, 238),
     );
 
-    // 4. Bottom waiting hint with gentle animated dots
-    let dots = match ((t * 1.8) as usize) % 4 {
-        0 => "",
-        1 => ".",
-        2 => "..",
-        _ => "...",
-    };
-    let wait_txt = if adb_missing {
-        tr(lang, "ADB belum terpasang", "ADB not installed")
-    } else {
-        tr(lang, "Menunggu kabel USB", "Waiting for USB port")
-    };
     p.text(
         Pos2::new(screen.center().x, screen.bottom() - 28.0),
         Align2::CENTER_CENTER,
@@ -482,7 +1267,6 @@ fn render_standby_screen(
         Color32::from_rgb(162, 192, 180),
     );
 
-    // Subtle tap-to-scan hint at very bottom
     let scan_rect = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.bottom() - 12.0),
         Vec2::new(screen.width() * 0.7, 16.0),
@@ -501,7 +1285,7 @@ fn render_standby_screen(
         tr(lang, "Klik untuk scan ulang", "Click to rescan"),
         FontId::proportional(9.5),
         if scan_resp.hovered() {
-            Color32::from_rgb(232, 162, 54)
+            dot_col
         } else {
             Color32::from_rgba_unmultiplied(150, 182, 170, 150)
         },
@@ -520,13 +1304,88 @@ fn render_standby_screen(
     }
 }
 
-fn render_unauthorized_screen(ui: &mut Ui, lang: Language, screen: Rect) {
+fn render_unauthorized_screen(
+    ui: &mut Ui,
+    lang: Language,
+    screen: Rect,
+    form_factor: DeviceFormFactor,
+) {
     let t = ui.input(|i| i.time);
     ui.ctx().request_repaint_after(Duration::from_millis(40));
     let pulse = ((t * 3.2).sin() * 0.5 + 0.5) as f32;
     let p = ui.painter();
-
+    let is_landscape = screen.width() > screen.height() * 1.05;
     let amber = Color32::from_rgb(242, 174, 64);
+
+    if is_landscape {
+        let status_y = screen.top() + 15.0;
+        p.circle_filled(
+            Pos2::new(screen.center().x - 42.0, status_y),
+            4.8,
+            Color32::from_rgba_unmultiplied(242, 174, 64, (55.0 + pulse * 90.0) as u8),
+        );
+        p.circle_filled(Pos2::new(screen.center().x - 42.0, status_y), 2.6, amber);
+        p.text(
+            Pos2::new(screen.center().x + 6.0, status_y),
+            Align2::CENTER_CENTER,
+            "AUTHORIZE",
+            FontId::monospace(10.5),
+            amber,
+        );
+
+        let dlg = Rect::from_center_size(
+            Pos2::new(screen.center().x, screen.center().y + 2.0),
+            Vec2::new(screen.width() * 0.86, 62.0),
+        );
+        p.rect_filled(dlg, CornerRadius::same(8), Color32::from_rgb(34, 62, 53));
+        p.rect_stroke(
+            dlg,
+            CornerRadius::same(8),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(242, 174, 64, 150)),
+            StrokeKind::Inside,
+        );
+        p.text(
+            Pos2::new(dlg.left() + 10.0, dlg.top() + 21.0),
+            Align2::LEFT_CENTER,
+            "Allow USB debugging?",
+            FontId::proportional(10.8),
+            Color32::from_rgb(242, 248, 245),
+        );
+        p.text(
+            Pos2::new(dlg.left() + 10.0, dlg.top() + 41.0),
+            Align2::LEFT_CENTER,
+            tr(lang, "Centang Always allow", "Check Always allow"),
+            FontId::proportional(9.5),
+            Color32::from_rgb(172, 200, 189),
+        );
+
+        let allow_btn = Rect::from_center_size(
+            Pos2::new(dlg.right() - 36.0, dlg.center().y),
+            Vec2::new(56.0, 22.0),
+        );
+        p.rect_filled(
+            allow_btn,
+            CornerRadius::same(5),
+            Color32::from_rgb(36, 152, 98),
+        );
+        p.text(
+            allow_btn.center(),
+            Align2::CENTER_CENTER,
+            tr(lang, "IZINKAN", "ALLOW"),
+            FontId::proportional(9.5),
+            Color32::WHITE,
+        );
+
+        p.text(
+            Pos2::new(screen.center().x, screen.bottom() - 14.0),
+            Align2::CENTER_CENTER,
+            form_factor.allow_prompt_label(lang),
+            FontId::proportional(10.0),
+            Color32::from_rgb(174, 204, 192),
+        );
+        return;
+    }
+
     let status_y = screen.top() + screen.height() * 0.19;
     p.circle_filled(
         Pos2::new(screen.center().x - 42.0, status_y),
@@ -542,7 +1401,6 @@ fn render_unauthorized_screen(ui: &mut Ui, lang: Language, screen: Rect) {
         amber,
     );
 
-    // Mini visual RSA prompt mockup inside phone screen
     let dlg = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.center().y),
         Vec2::new(screen.width() * 0.82, 108.0),
@@ -589,7 +1447,7 @@ fn render_unauthorized_screen(ui: &mut Ui, lang: Language, screen: Rect) {
     p.text(
         Pos2::new(screen.center().x, screen.bottom() - 28.0),
         Align2::CENTER_CENTER,
-        tr(lang, "Ketuk Allow di layar HP", "Tap Allow on phone"),
+        form_factor.allow_prompt_label(lang),
         FontId::proportional(11.0),
         Color32::from_rgb(174, 204, 192),
     );
@@ -601,6 +1459,7 @@ fn render_connected_info_screen(
     c: &ThemeColors,
     lang: Language,
     screen: Rect,
+    form_factor: DeviceFormFactor,
 ) {
     let Some(info) = app.active_device_info.clone() else {
         return;
@@ -608,8 +1467,221 @@ fn render_connected_info_screen(
     let active_pkgs = app.packages.iter().filter(|p| p.is_installed_u0).count();
     let p = ui.painter();
     let emerald = Color32::from_rgb(76, 214, 150);
+    let is_landscape = screen.width() > screen.height() * 1.05;
 
-    // 1. Top status `• CONNECTED`
+    let (compat_fg, _, _) = compat_colors(c, info.compatibility);
+    let compat_lbl = match info.compatibility {
+        CompatibilityStatus::Supported => "SUPPORTED",
+        CompatibilityStatus::Partial => "PARTIAL",
+        CompatibilityStatus::Unsupported => "NOT READY",
+    };
+
+    let brand_upper = if info.brand.is_empty() {
+        info.os_flavor.brand_key().to_uppercase()
+    } else {
+        info.brand.to_uppercase()
+    };
+    let model_title = if info.model.is_empty() {
+        info.friendly_title()
+    } else {
+        info.model.clone()
+    };
+    let os_short = format!("Android {} · API {}", info.android_version, info.sdk_int);
+    let conn_label = if info.serial.contains(':') {
+        if form_factor == DeviceFormFactor::Stb {
+            "LAN / WI-FI"
+        } else {
+            "WI-FI ADB"
+        }
+    } else {
+        "USB ADB"
+    };
+
+    if is_landscape {
+        // --- Sleek 2-Column Landscape Dashboard (Tablet / Car Head Unit / STB TV) ---
+        let top_y = screen.top() + 13.0;
+        p.circle_filled(
+            Pos2::new(screen.left() + 12.0, top_y),
+            4.5,
+            Color32::from_rgba_unmultiplied(76, 214, 150, 55),
+        );
+        p.circle_filled(Pos2::new(screen.left() + 12.0, top_y), 2.5, emerald);
+        p.text(
+            Pos2::new(screen.left() + 20.0, top_y),
+            Align2::LEFT_CENTER,
+            conn_label,
+            FontId::monospace(8.8),
+            emerald,
+        );
+
+        let c_pill = Rect::from_min_size(
+            Pos2::new(screen.right() - 74.0, top_y - 8.5),
+            Vec2::new(66.0, 17.0),
+        );
+        p.rect_filled(
+            c_pill,
+            CornerRadius::same(8),
+            Color32::from_rgba_unmultiplied(compat_fg.r(), compat_fg.g(), compat_fg.b(), 38),
+        );
+        p.rect_stroke(
+            c_pill,
+            CornerRadius::same(8),
+            Stroke::new(0.9, compat_fg),
+            StrokeKind::Inside,
+        );
+        p.text(
+            c_pill.center(),
+            Align2::CENTER_CENTER,
+            compat_lbl,
+            FontId::monospace(8.0),
+            Color32::from_rgb(236, 248, 242),
+        );
+
+        // Middle 2-column content area
+        let mid_top = screen.top() + 28.0;
+        let mid_bot = screen.bottom() - 34.0;
+        let mid_cy = (mid_top + mid_bot) * 0.5;
+        let left_x = screen.left() + 10.0;
+
+        // Left Column: Brand · Form Factor, Model, OS version
+        let tag_line = format!(
+            "{} · {}",
+            brand_upper.chars().take(10).collect::<String>(),
+            form_factor.short_label(lang).to_uppercase()
+        );
+        p.text(
+            Pos2::new(left_x, mid_cy - 21.0),
+            Align2::LEFT_CENTER,
+            tag_line,
+            FontId::monospace(8.5),
+            Color32::from_rgb(148, 194, 176),
+        );
+
+        let compact_model: String = if model_title.chars().count() > 16 {
+            format!("{}…", model_title.chars().take(15).collect::<String>())
+        } else {
+            model_title
+        };
+        let m_size = if compact_model.len() > 13 { 12.8 } else { 14.5 };
+        p.text(
+            Pos2::new(left_x, mid_cy - 3.0),
+            Align2::LEFT_CENTER,
+            compact_model,
+            FontId::proportional(m_size),
+            Color32::from_rgb(242, 250, 246),
+        );
+
+        p.text(
+            Pos2::new(left_x, mid_cy + 15.0),
+            Align2::LEFT_CENTER,
+            os_short,
+            FontId::proportional(9.5),
+            Color32::from_rgb(174, 206, 194),
+        );
+
+        // Right Column: Compact dark telemetry box (Apps + Storage bar)
+        let box_w = (screen.width() * 0.39).clamp(86.0, 106.0);
+        let box_h = (mid_bot - mid_top - 4.0).clamp(52.0, 68.0);
+        let box_rect = Rect::from_min_size(
+            Pos2::new(screen.right() - box_w - 8.0, mid_cy - box_h * 0.5),
+            Vec2::new(box_w, box_h),
+        );
+        p.rect_filled(
+            box_rect,
+            CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(13, 28, 23, 185),
+        );
+        p.rect_stroke(
+            box_rect,
+            CornerRadius::same(7),
+            Stroke::new(0.9, Color32::from_rgba_unmultiplied(110, 158, 138, 70)),
+            StrokeKind::Inside,
+        );
+
+        p.text(
+            Pos2::new(box_rect.left() + 7.0, box_rect.top() + 13.0),
+            Align2::LEFT_CENTER,
+            tr(lang, "Paket", "Apps"),
+            FontId::proportional(9.0),
+            Color32::from_rgb(154, 186, 174),
+        );
+        p.text(
+            Pos2::new(box_rect.right() - 7.0, box_rect.top() + 13.0),
+            Align2::RIGHT_CENTER,
+            format!("{active_pkgs}"),
+            FontId::monospace(10.0),
+            Color32::from_rgb(240, 248, 244),
+        );
+
+        if let Some(st) = &info.storage {
+            p.text(
+                Pos2::new(box_rect.left() + 7.0, box_rect.top() + 31.0),
+                Align2::LEFT_CENTER,
+                "Disk",
+                FontId::proportional(9.0),
+                Color32::from_rgb(154, 186, 174),
+            );
+            p.text(
+                Pos2::new(box_rect.right() - 7.0, box_rect.top() + 31.0),
+                Align2::RIGHT_CENTER,
+                format!("{}%", st.use_percent),
+                FontId::monospace(9.5),
+                Color32::from_rgb(218, 236, 228),
+            );
+            let bar_bg = Rect::from_min_max(
+                Pos2::new(box_rect.left() + 7.0, box_rect.bottom() - 12.0),
+                Pos2::new(box_rect.right() - 7.0, box_rect.bottom() - 7.5),
+            );
+            p.rect_filled(bar_bg, CornerRadius::same(2), Color32::from_rgb(35, 62, 53));
+            let frac = (st.use_percent as f32 / 100.0).clamp(0.0, 1.0);
+            let bar_fill = Rect::from_min_size(bar_bg.min, Vec2::new(bar_bg.width() * frac, 4.5));
+            let bar_col = if st.use_percent >= 88 {
+                Color32::from_rgb(238, 108, 102)
+            } else if st.use_percent >= 72 {
+                Color32::from_rgb(242, 174, 64)
+            } else {
+                emerald
+            };
+            p.rect_filled(bar_fill, CornerRadius::same(2), bar_col);
+        }
+
+        // Bottom Live Remote CTA strip
+        let cta_rect = Rect::from_center_size(
+            Pos2::new(screen.center().x, screen.bottom() - 16.5),
+            Vec2::new((screen.width() - 20.0).max(120.0), 23.0),
+        );
+        let cta_resp = ui.interact(
+            cta_rect,
+            ui.scope_id().with("phone_open_live_remote"),
+            Sense::click(),
+        );
+        if cta_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cta_fill = if cta_resp.hovered() {
+            Color32::from_rgb(40, 164, 108)
+        } else {
+            Color32::from_rgb(32, 140, 92)
+        };
+        p.rect_filled(cta_rect, CornerRadius::same(6), cta_fill);
+        p.text(
+            cta_rect.center(),
+            Align2::CENTER_CENTER,
+            tr(
+                lang,
+                "▶ Live Remote (Tap & Swipe)",
+                "▶ Live Remote (Tap & Swipe)",
+            ),
+            FontId::proportional(10.2),
+            Color32::WHITE,
+        );
+        if cta_resp.clicked() {
+            app.phone_stage_mode = PhoneStageMode::LiveRemote;
+        }
+        return;
+    }
+
+    // --- Portrait Connected Info Screen (Smartphone) ---
     let status_y = screen.top() + 34.0;
     p.circle_filled(
         Pos2::new(screen.center().x - 45.0, status_y),
@@ -629,12 +1701,6 @@ fn render_connected_info_screen(
         emerald,
     );
 
-    // 2. Brand + Model Name
-    let brand_upper = if info.brand.is_empty() {
-        info.os_flavor.brand_key().to_uppercase()
-    } else {
-        info.brand.to_uppercase()
-    };
     p.text(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.25),
         Align2::CENTER_CENTER,
@@ -643,11 +1709,6 @@ fn render_connected_info_screen(
         Color32::from_rgb(154, 192, 177),
     );
 
-    let model_title = if info.model.is_empty() {
-        info.friendly_title()
-    } else {
-        info.model.clone()
-    };
     let model_size = if model_title.len() > 16 { 14.5 } else { 17.5 };
     p.text(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.32),
@@ -657,8 +1718,6 @@ fn render_connected_info_screen(
         Color32::from_rgb(242, 250, 246),
     );
 
-    // OS + Android version pill
-    let os_short = format!("Android {} · API {}", info.android_version, info.sdk_int);
     p.text(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.39),
         Align2::CENTER_CENTER,
@@ -667,13 +1726,6 @@ fn render_connected_info_screen(
         Color32::from_rgb(176, 208, 196),
     );
 
-    // Compatibility pill inside screen
-    let (compat_fg, _, _) = compat_colors(c, info.compatibility);
-    let compat_lbl = match info.compatibility {
-        CompatibilityStatus::Supported => "SUPPORTED",
-        CompatibilityStatus::Partial => "PARTIAL",
-        CompatibilityStatus::Unsupported => "NOT READY",
-    };
     let c_pill = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.47),
         Vec2::new(98.0, 22.0),
@@ -697,7 +1749,6 @@ fn render_connected_info_screen(
         Color32::from_rgb(236, 248, 242),
     );
 
-    // 3. Compact live telemetry box inside phone screen (Packages + Storage)
     let box_rect = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.65),
         Vec2::new(screen.width() * 0.84, 68.0),
@@ -761,7 +1812,6 @@ fn render_connected_info_screen(
         p.rect_filled(bar_fill, CornerRadius::same(3), bar_col);
     }
 
-    // 4. Direct CTA inside phone screen: `▶ Live Remote`
     let cta_rect = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.bottom() - 34.0),
         Vec2::new((screen.width() * 0.80).clamp(124.0, 160.0), 32.0),
@@ -792,23 +1842,98 @@ fn render_connected_info_screen(
     }
 }
 
-/// Interactive Live Screen Mirror inside the phone chassis with direct click/tap & drag/swipe.
+/// Compact hardware identity badge shown below landscape form factors (Tablet / Car HU / STB)
+/// in Info/Standby modes to balance the stage and surface hardware capabilities cleanly.
+fn render_hardware_identity_card(
+    app: &ColkeApp,
+    ui: &mut Ui,
+    c: &ThemeColors,
+    lang: Language,
+    form_factor: DeviceFormFactor,
+) {
+    let res_note = app
+        .active_device_info
+        .as_ref()
+        .and_then(|d| d.screen_size)
+        .map(|(w, h)| format!("{w}×{h}"));
+
+    let subtitle = match form_factor {
+        DeviceFormFactor::Tablet => res_note.unwrap_or_else(|| {
+            tr(
+                lang,
+                "Layar lebar · Mode Tablet otomatis",
+                "Wide screen · Auto Tablet mode",
+            )
+            .to_string()
+        }),
+        DeviceFormFactor::CarHeadUnit => {
+            if let Some(res) = res_note {
+                format!("{res} · CarPlay/AA & SWC Shield")
+            } else {
+                tr(
+                    lang,
+                    "9\"/10\" · Proteksi CarPlay/AA, FM, BT & SWC",
+                    "9\"/10\" · CarPlay/AA, FM, BT & SWC Shield",
+                )
+                .to_string()
+            }
+        }
+        DeviceFormFactor::Stb => {
+            if let Some(res) = res_note {
+                format!("HDMI {res} · LAN / USB ADB")
+            } else {
+                tr(
+                    lang,
+                    "HDMI TV Output · LAN / Wi-Fi / USB ADB",
+                    "HDMI TV Output · LAN / Wi-Fi / USB ADB",
+                )
+                .to_string()
+            }
+        }
+        DeviceFormFactor::Phone => return,
+    };
+
+    Frame::new()
+        .fill(c.bg_card_alt)
+        .stroke(Stroke::new(1.0, c.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 4.0).min(264.0));
+            ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    badge(ui, form_factor.standby_tag(), c.accent, c.bg_card);
+                    ui.label(
+                        RichText::new(form_factor.full_label(lang))
+                            .size(11.0)
+                            .strong()
+                            .color(c.text),
+                    );
+                });
+                ui.add_space(2.0);
+                ui.label(RichText::new(subtitle).size(10.0).color(c.muted));
+            });
+        });
+}
+
+/// Interactive Live Screen Mirror inside the active device chassis with direct click/tap & drag/swipe.
 fn render_live_remote_screen(
     app: &mut ColkeApp,
     ui: &mut Ui,
     _c: &ThemeColors,
     lang: Language,
-    screen: Rect,
+    stage: &HardwareStage,
+    form_factor: DeviceFormFactor,
 ) {
     let p = ui.painter();
-    // Clip cleanly inside OLED display area below top notch
+    let screen = stage.screen_rect;
     let display_area = Rect::from_min_max(
-        Pos2::new(screen.left() + 3.0, screen.top() + 18.0),
-        Pos2::new(screen.right() - 3.0, screen.bottom() - 4.0),
+        Pos2::new(screen.left() + 2.5, screen.top() + stage.remote_top_inset),
+        Pos2::new(screen.right() - 2.5, screen.bottom() - 2.5),
     );
     p.rect_filled(
         display_area,
-        CornerRadius::same(16),
+        CornerRadius::same(stage.screen_radius),
         Color32::from_rgb(10, 18, 15),
     );
 
@@ -816,6 +1941,8 @@ fn render_live_remote_screen(
         let tex_size = tex.resolution_vec2();
         let aspect = if tex_size.y > 0.0 {
             tex_size.x / tex_size.y
+        } else if form_factor.is_landscape_preferred() {
+            1.6
         } else {
             0.46
         };
@@ -835,7 +1962,7 @@ fn render_live_remote_screen(
             Color32::WHITE,
         );
 
-        // Handle direct tap & drag-swipe on the phone screen
+        // Handle direct tap & drag-swipe on the device screen
         let resp = ui.interact(
             img_rect,
             ui.scope_id().with("live_remote_touch_surface"),
@@ -987,54 +2114,55 @@ fn render_live_remote_screen(
             Pos2::new(display_area.center().x, display_area.center().y - 16.0),
             Align2::CENTER_CENTER,
             tr(lang, "Preview gagal", "Capture failed"),
-            FontId::proportional(12.0),
+            FontId::proportional(11.5),
             Color32::from_rgb(242, 174, 64),
         );
-        let short_err: String = err.chars().take(48).collect();
+        let short_err: String = err.chars().take(46).collect();
         p.text(
-            Pos2::new(display_area.center().x, display_area.center().y + 6.0),
+            Pos2::new(display_area.center().x, display_area.center().y + 4.0),
             Align2::CENTER_CENTER,
             short_err,
-            FontId::proportional(9.5),
+            FontId::proportional(9.2),
             Color32::from_rgb(176, 204, 194),
         );
         p.text(
-            Pos2::new(display_area.center().x, display_area.center().y + 26.0),
+            Pos2::new(display_area.center().x, display_area.center().y + 22.0),
             Align2::CENTER_CENTER,
-            tr(
-                lang,
-                "Coba nyalakan layar / scrcpy",
-                "Wake phone or use scrcpy",
-            ),
-            FontId::proportional(9.5),
+            form_factor.wake_hint_label(lang),
+            FontId::proportional(9.2),
             Color32::from_rgb(142, 178, 166),
         );
     } else {
         p.text(
             Pos2::new(display_area.center().x, display_area.center().y - 6.0),
             Align2::CENTER_CENTER,
-            tr(lang, "Memuat layar HP...", "Capturing screen..."),
-            FontId::proportional(11.5),
+            form_factor.capturing_label(lang),
+            FontId::proportional(11.2),
             Color32::from_rgb(186, 218, 204),
         );
         p.text(
-            Pos2::new(display_area.center().x, display_area.center().y + 14.0),
+            Pos2::new(display_area.center().x, display_area.center().y + 13.0),
             Align2::CENTER_CENTER,
             tr(lang, "Tap / Drag untuk kontrol", "Tap / Drag to control"),
-            FontId::proportional(10.0),
+            FontId::proportional(9.8),
             Color32::from_rgb(138, 174, 162),
         );
     }
 }
 
-/// Interactive hardware navigation dock, quick text sender, and screenshot / scrcpy bar
-/// displayed cleanly below the phone chassis when in `Live Remote` mode.
-fn render_remote_controls_dock(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
+/// Interactive hardware navigation dock, quick text sender, and screenshot bar
+/// displayed cleanly below the device chassis when in `Live Remote` mode.
+fn render_remote_controls_dock(
+    app: &mut ColkeApp,
+    ui: &mut Ui,
+    c: &ThemeColors,
+    lang: Language,
+    form_factor: DeviceFormFactor,
+) {
     let Some(serial) = app.selected_serial.clone() else {
         return;
     };
 
-    // Row 1: Android Navigation + Power + Refresh + Save Screenshot
     Frame::new()
         .fill(c.bg_card)
         .stroke(Stroke::new(1.0, c.border))
@@ -1047,7 +2175,7 @@ fn render_remote_controls_dock(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors,
                     let nav_btn = |ui: &mut Ui, lbl: &str, tip: &str| {
                         ui.add(
                             egui::Button::new(RichText::new(lbl).size(12.0).strong())
-                                .min_size(Vec2::new(34.0, 24.0))
+                                .min_size(Vec2::new(36.0, 24.0))
                                 .corner_radius(CornerRadius::same(6)),
                         )
                         .on_hover_text(tip)
@@ -1113,13 +2241,13 @@ fn render_remote_controls_dock(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors,
 
                 ui.add_space(5.0);
 
-                // Row 2: Quick text input to focused field on Android phone
+                // Row 2: Quick text input to focused field on connected device
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut app.remote.text_input)
-                            .desired_width((ui.available_width() - 56.0).max(110.0))
-                            .hint_text(tr(lang, "Ketik teks ke HP...", "Type to phone...")),
+                            .desired_width((ui.available_width() - 56.0).max(116.0))
+                            .hint_text(form_factor.type_hint_label(lang)),
                     );
                     let enter_pressed =
                         edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1178,12 +2306,9 @@ fn render_remote_controls_dock(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors,
         });
 }
 
-/// Paints the signature animated USB-C cable beneath the phone's charging port.
-/// - `Waiting`: smooth sinusoidal upward insertion cue + glowing guide chevrons.
-/// - `Unauthorized`: snapped into port with pulsing amber ring.
-/// - `Connected`: snapped cleanly into port with calm emerald glow.
+/// Paints the animated USB-C cable beneath the active device's port.
 fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: CableState) {
-    let stage_h = 78.0;
+    let stage_h = 74.0;
     let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(140.0, stage_h), Sense::hover());
     let p = ui.painter();
     let cx = port_center.x;
@@ -1193,7 +2318,6 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
     let (gap, halo_col) = match state {
         CableState::Waiting => {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
-            // Smooth upward insertion bounce: glides from 20px away up to 5px from port
             let wave = ((t * 2.5).sin() * 0.5 + 0.5) as f32;
             let eased = wave * wave * (3.0 - 2.0 * wave);
             (5.0 + eased * 15.0, None)
@@ -1215,12 +2339,10 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
         ),
     };
 
-    // Connection halo when plugged in
     if let Some(halo) = halo_col {
         p.circle_filled(Pos2::new(cx, top_y + 1.0), 12.0, halo);
     }
 
-    // Animated upward chevron arrows (`^ ^`) when waiting for USB insertion
     if state == CableState::Waiting {
         let chev_col = if c.dark {
             Color32::from_rgb(76, 206, 152)
@@ -1247,7 +2369,6 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
         }
     }
 
-    // Metallic USB-C connector tip
     let tip_top = top_y + gap;
     let tip_h = if state == CableState::Waiting {
         9.0
@@ -1267,19 +2388,19 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
         StrokeKind::Inside,
     );
 
-    // Molded USB-C connector housing body
     let body_top = tip_top + tip_h - 1.0;
     let body_rect = Rect::from_min_size(Pos2::new(cx - 9.5, body_top), Vec2::new(19.0, 22.0));
-    let body_fill = Color32::from_rgb(36, 48, 44);
-    let body_stroke = Color32::from_rgb(64, 82, 76);
-    p.rect_filled(body_rect, CornerRadius::same(4), body_fill);
+    p.rect_filled(
+        body_rect,
+        CornerRadius::same(4),
+        Color32::from_rgb(36, 48, 44),
+    );
     p.rect_stroke(
         body_rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, body_stroke),
+        Stroke::new(1.0, Color32::from_rgb(64, 82, 76)),
         StrokeKind::Inside,
     );
-    // Subtle grip ridges on USB-C housing
     for dy in [7.0_f32, 11.0, 15.0] {
         p.line_segment(
             [
@@ -1290,7 +2411,6 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
         );
     }
 
-    // Strain-relief neck
     let neck_rect = Rect::from_min_size(
         Pos2::new(cx - 5.0, body_rect.bottom() - 1.0),
         Vec2::new(10.0, 7.0),
@@ -1301,8 +2421,7 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
         Color32::from_rgb(28, 38, 35),
     );
 
-    // Vertical braided cord extending cleanly to bottom of stage
-    let cord_bottom = stage_rect.bottom().max(neck_rect.bottom() + 26.0);
+    let cord_bottom = stage_rect.bottom().max(neck_rect.bottom() + 22.0);
     p.line_segment(
         [
             Pos2::new(cx, neck_rect.bottom()),
@@ -1312,11 +2431,16 @@ fn paint_usb_cable(ui: &mut Ui, c: &ThemeColors, port_center: Pos2, state: Cable
     );
 }
 
-fn paint_wireless_indicator(ui: &mut Ui, c: &ThemeColors, chassis: Rect) {
-    let (stage, _) = ui.allocate_exact_size(Vec2::new(160.0, 56.0), Sense::hover());
+fn paint_wireless_indicator(
+    ui: &mut Ui,
+    c: &ThemeColors,
+    chassis: Rect,
+    form_factor: DeviceFormFactor,
+) {
+    let (stage, _) = ui.allocate_exact_size(Vec2::new(180.0, 54.0), Sense::hover());
     let p = ui.painter();
     let cx = chassis.center().x;
-    let cy = stage.top() + 22.0;
+    let cy = stage.top() + 20.0;
     let col = c.green;
 
     p.circle_filled(Pos2::new(cx, cy + 6.0), 3.0, col);
@@ -1335,11 +2459,16 @@ fn paint_wireless_indicator(ui: &mut Ui, c: &ThemeColors, chassis: Rect) {
             ),
         ));
     }
+    let lbl = match form_factor {
+        DeviceFormFactor::CarHeadUnit => "Wi-Fi / Hotspot ADB Active",
+        DeviceFormFactor::Stb => "LAN / Wi-Fi ADB Active",
+        _ => "Wireless ADB Active",
+    };
     p.text(
-        Pos2::new(cx, stage.bottom() - 10.0),
+        Pos2::new(cx, stage.bottom() - 9.0),
         Align2::CENTER_CENTER,
-        "Wireless ADB Active",
-        FontId::monospace(10.0),
+        lbl,
+        FontId::monospace(9.8),
         c.muted,
     );
 }

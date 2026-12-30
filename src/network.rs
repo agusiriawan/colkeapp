@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/agusiriawan/colkeapp/releases/latest";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/agusiriawan/colkeapp/releases";
 pub const UAD_LISTS_URL: &str = "https://raw.githubusercontent.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/main/resources/assets/uad_lists.json";
 
 /// Installs the pure-Rust `ring` crypto provider once for `ureq` HTTPS requests
@@ -257,6 +259,295 @@ pub fn expected_release_asset_suffix() -> &'static str {
     }
 }
 
+/// Remote version & force-update policy fetched from Metri (`GET /api/v1/app/update-policy`).
+#[derive(Debug, Clone)]
+pub struct MetriUpdatePolicy {
+    pub latest_version: String,
+    pub min_required_version: String,
+    pub force_update: bool,
+    pub update_required: bool,
+    pub update_message: String,
+    pub update_url: String,
+}
+
+fn normalize_tag(ver: &str) -> String {
+    let trimmed = ver.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
+/// Extracts optional invisible HTML comment directives from GitHub Release notes:
+/// - `<!-- colkeapp:force-update -->` or `<!-- colkeapp:force-update=true -->`
+/// - `<!-- colkeapp:min-version=v2.0.0 -->`
+/// - `<!-- colkeapp:force-reason=... -->`
+///
+/// Returns `(cleaned_release_notes, force_flag, min_required_version, force_reason)`.
+pub fn extract_release_force_directives(
+    raw_body: &str,
+) -> (String, bool, Option<String>, Option<String>) {
+    let mut force_flag = false;
+    let mut min_ver: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let mut kept_lines = Vec::new();
+
+    for line in raw_body.lines() {
+        let trimmed = line.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("<!--")
+            .and_then(|s| s.strip_suffix("-->"))
+        {
+            let body = inner.trim();
+            let lower = body.to_lowercase();
+            if lower.starts_with("colkeapp:") || lower.starts_with("force-update") {
+                let directive = if lower.starts_with("colkeapp:") {
+                    body[9..].trim()
+                } else {
+                    body
+                };
+                let d_low = directive.to_lowercase();
+                if d_low == "force-update"
+                    || d_low == "force-update=true"
+                    || d_low == "force-update: true"
+                    || d_low == "force-update=1"
+                {
+                    force_flag = true;
+                } else if let Some(val) = directive
+                    .strip_prefix("min-version=")
+                    .or_else(|| directive.strip_prefix("min-version:"))
+                    .or_else(|| directive.strip_prefix("min_version="))
+                {
+                    let norm = normalize_tag(val);
+                    if !norm.is_empty() {
+                        min_ver = Some(norm);
+                    }
+                } else if let Some(val) = directive
+                    .strip_prefix("force-reason=")
+                    .or_else(|| directive.strip_prefix("force-reason:"))
+                    .or_else(|| directive.strip_prefix("force_reason="))
+                {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        reason = Some(clean.to_string());
+                    }
+                }
+                continue;
+            }
+        }
+        kept_lines.push(line);
+    }
+
+    let cleaned = kept_lines.join("\n").trim().to_string();
+    (cleaned, force_flag, min_ver, reason)
+}
+
+/// Checks both Metri's centralized Update Policy (`GET /api/v1/app/update-policy`)
+/// and GitHub Releases API, merging force-update rules with GitHub's OS installer assets.
+pub fn check_app_updates() -> Result<UpdateCheckInfo, String> {
+    let metri_res = if crate::telemetry::is_configured() {
+        Some(fetch_metri_update_policy(APP_VERSION))
+    } else {
+        None
+    };
+    let github_res = check_latest_github_release();
+    merge_update_info(github_res, metri_res, APP_VERSION)
+}
+
+/// Fetches live update & force-update policy from Metri using the app's existing `X-Metri-Key`.
+pub fn fetch_metri_update_policy(current_ver: &str) -> Result<MetriUpdatePolicy, String> {
+    init_tls();
+    let Some(key) = crate::telemetry::resolve_ingest_key() else {
+        return Err("Metri key not configured".into());
+    };
+    let base = crate::telemetry::resolve_base_url();
+    let clean_ver = current_ver.trim().trim_start_matches(['v', 'V']);
+    let url = format!("{base}/api/v1/app/update-policy?version={clean_ver}");
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
+        .into();
+
+    let json_text = agent
+        .get(&url)
+        .header("X-Metri-Key", &key)
+        .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Gagal mengecek kebijakan update Metri: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("Gagal membaca respons kebijakan update Metri: {e}"))?;
+
+    parse_metri_update_policy_json(&json_text)
+}
+
+pub fn parse_metri_update_policy_json(json_text: &str) -> Result<MetriUpdatePolicy, String> {
+    let val: serde_json::Value = serde_json::from_str(json_text)
+        .map_err(|e| format!("JSON kebijakan update Metri tidak valid: {e}"))?;
+    Ok(MetriUpdatePolicy {
+        latest_version: val
+            .get("latest_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        min_required_version: val
+            .get("min_required_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        force_update: val
+            .get("force_update")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        update_required: val
+            .get("update_required")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        update_message: val
+            .get("update_message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        update_url: val
+            .get("update_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    })
+}
+
+/// Merges GitHub Release metadata (installer asset + changelog) with Metri's centralized
+/// Update Policy (remote force-update switch, minimum required version, custom message/URL).
+pub fn merge_update_info(
+    github_res: Result<UpdateCheckInfo, String>,
+    metri_res: Option<Result<MetriUpdatePolicy, String>>,
+    current_ver: &str,
+) -> Result<UpdateCheckInfo, String> {
+    let metri_ok = metri_res.and_then(|r| r.ok());
+
+    match (github_res, metri_ok) {
+        (Ok(mut gh), Some(mp)) => {
+            let metri_latest = normalize_tag(&mp.latest_version);
+            let metri_min = normalize_tag(&mp.min_required_version);
+
+            if !metri_latest.is_empty() && is_semver_newer(&gh.latest_tag, &metri_latest) {
+                gh.latest_tag = metri_latest.clone();
+                gh.release_name = format!("ColkeApp {metri_latest}");
+                // Clear mismatched older asset so the user doesn't accidentally download an outdated binary
+                gh.asset_name = None;
+                gh.asset_download_url = None;
+                gh.asset_size_bytes = 0;
+            }
+
+            if !metri_min.is_empty() {
+                let replace_min = gh
+                    .min_required_version
+                    .as_deref()
+                    .is_none_or(|cur_min| is_semver_newer(cur_min, &metri_min));
+                if replace_min {
+                    gh.min_required_version = Some(metri_min.clone());
+                }
+            }
+
+            let below_min = gh
+                .min_required_version
+                .as_deref()
+                .is_some_and(|m| is_semver_newer(current_ver, m));
+
+            if below_min
+                && let Some(m) = gh.min_required_version.clone()
+                && is_semver_newer(&gh.latest_tag, &m)
+            {
+                gh.latest_tag = m.clone();
+                gh.release_name = format!("ColkeApp {m}");
+            }
+
+            let is_newer = is_semver_newer(current_ver, &gh.latest_tag) || below_min;
+            gh.is_newer = is_newer;
+
+            let metri_forces =
+                below_min || (mp.force_update && is_newer) || (mp.update_required && is_newer);
+            gh.force_update = (gh.force_update && is_newer) || metri_forces;
+
+            if !mp.update_message.is_empty() {
+                gh.force_reason = Some(mp.update_message);
+            }
+            if !mp.update_url.is_empty() && (gh.force_update || gh.release_url.is_empty()) {
+                gh.release_url = mp.update_url;
+            }
+            gh.policy_source = "Metri + GitHub".to_string();
+            Ok(gh)
+        }
+        (Ok(gh), None) => Ok(gh),
+        (Err(gh_err), Some(mp)) => {
+            let latest_tag = {
+                let l = normalize_tag(&mp.latest_version);
+                let m = normalize_tag(&mp.min_required_version);
+                if !m.is_empty() && (l.is_empty() || is_semver_newer(&l, &m)) {
+                    m
+                } else if !l.is_empty() {
+                    l
+                } else {
+                    normalize_tag(current_ver)
+                }
+            };
+            let min_opt = {
+                let m = normalize_tag(&mp.min_required_version);
+                if m.is_empty() { None } else { Some(m) }
+            };
+            let below_min = min_opt
+                .as_deref()
+                .is_some_and(|m| is_semver_newer(current_ver, m));
+            let is_newer = is_semver_newer(current_ver, &latest_tag) || below_min;
+            let force_update =
+                below_min || (mp.force_update && is_newer) || (mp.update_required && is_newer);
+
+            // If Metri has no version configured at all and GitHub failed, surface the GitHub error.
+            if !is_newer && mp.latest_version.is_empty() && mp.min_required_version.is_empty() {
+                return Err(gh_err);
+            }
+
+            let release_url = if !mp.update_url.is_empty() {
+                mp.update_url
+            } else {
+                GITHUB_RELEASES_URL.to_string()
+            };
+            let force_reason = if mp.update_message.is_empty() {
+                None
+            } else {
+                Some(mp.update_message)
+            };
+
+            Ok(UpdateCheckInfo {
+                current_version: normalize_tag(current_ver),
+                latest_tag: latest_tag.clone(),
+                release_name: format!("ColkeApp {latest_tag}"),
+                release_notes: force_reason.clone().unwrap_or_default(),
+                published_at: String::new(),
+                release_url,
+                asset_name: None,
+                asset_download_url: None,
+                asset_size_bytes: 0,
+                is_newer,
+                force_update,
+                min_required_version: min_opt,
+                force_reason,
+                policy_source: "Metri".to_string(),
+            })
+        }
+        (Err(gh_err), None) => Err(gh_err),
+    }
+}
+
 /// Checks GitHub Releases API for a newer version of ColkeApp, including release notes
 /// and direct download URL matching the current OS & architecture.
 pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
@@ -293,12 +584,13 @@ pub fn parse_github_release_json(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&latest_tag)
         .to_string();
-    let release_notes = val
+    let raw_notes = val
         .get("body")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .trim()
-        .to_string();
+        .trim();
+    let (release_notes, force_flag, min_required_version, force_reason) =
+        extract_release_force_directives(raw_notes);
     let published_at = val
         .get("published_at")
         .and_then(|v| v.as_str())
@@ -308,7 +600,7 @@ pub fn parse_github_release_json(
     let release_url = val
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/agusiriawan/colkeapp/releases")
+        .unwrap_or(GITHUB_RELEASES_URL)
         .to_string();
 
     let mut asset_name = None;
@@ -330,9 +622,14 @@ pub fn parse_github_release_json(
         }
     }
 
-    let is_newer = is_semver_newer(current_ver, &latest_tag);
+    let below_min = min_required_version
+        .as_deref()
+        .is_some_and(|m| is_semver_newer(current_ver, m));
+    let is_newer = is_semver_newer(current_ver, &latest_tag) || below_min;
+    let force_update = below_min || (force_flag && is_newer);
+
     Ok(UpdateCheckInfo {
-        current_version: format!("v{}", current_ver.trim_start_matches('v')),
+        current_version: normalize_tag(current_ver),
         latest_tag,
         release_name,
         release_notes,
@@ -342,6 +639,10 @@ pub fn parse_github_release_json(
         asset_download_url,
         asset_size_bytes,
         is_newer,
+        force_update,
+        min_required_version,
+        force_reason,
+        policy_source: "GitHub".to_string(),
     })
 }
 
@@ -464,5 +765,92 @@ mod tests {
         );
         assert_eq!(info.asset_size_bytes, 8_800_000);
         assert!(info.release_notes.contains("Auto-update routine"));
+        assert!(!info.force_update);
+    }
+
+    #[test]
+    fn parses_github_force_update_directives_and_strips_comments() {
+        let json = r###"{
+            "tag_name": "v2.0.0",
+            "name": "ColkeApp v2.0.0",
+            "published_at": "2027-01-15T10:00:00Z",
+            "html_url": "https://github.com/agusiriawan/colkeapp/releases/tag/v2.0.0",
+            "body": "<!-- colkeapp:force-update -->\n<!-- colkeapp:min-version=v2.0.0 -->\n<!-- colkeapp:force-reason=Perubahan layanan Pro & promo terbaru -->\n## What's New\n- Paket Pro & fitur baru",
+            "assets": [
+                {"name": "ColkeApp-v2.0.0-macos-arm64.dmg", "size": 9200000, "browser_download_url": "https://example.com/v2.dmg"}
+            ]
+        }"###;
+
+        let older = parse_github_release_json(json, "1.6.1", "macos-arm64.dmg").unwrap();
+        assert!(older.is_newer);
+        assert!(older.force_update);
+        assert_eq!(older.min_required_version.as_deref(), Some("v2.0.0"));
+        assert_eq!(
+            older.force_reason.as_deref(),
+            Some("Perubahan layanan Pro & promo terbaru")
+        );
+        assert!(!older.release_notes.contains("colkeapp:force-update"));
+        assert!(older.release_notes.contains("Paket Pro"));
+
+        // Client already on 2.0.0 is NOT forced.
+        let current = parse_github_release_json(json, "2.0.0", "macos-arm64.dmg").unwrap();
+        assert!(!current.is_newer);
+        assert!(!current.force_update);
+    }
+
+    #[test]
+    fn merges_metri_force_update_policy_with_github_and_handles_github_outage() {
+        let gh_json = r###"{
+            "tag_name": "v2.0.0",
+            "name": "ColkeApp v2.0.0",
+            "published_at": "2027-01-15T10:00:00Z",
+            "html_url": "https://github.com/agusiriawan/colkeapp/releases/tag/v2.0.0",
+            "body": "Regular notes without force tag",
+            "assets": [
+                {"name": "ColkeApp-v2.0.0-macos-arm64.dmg", "size": 9200000, "browser_download_url": "https://example.com/v2.dmg"}
+            ]
+        }"###;
+        let gh_info = parse_github_release_json(gh_json, "1.6.1", "macos-arm64.dmg").unwrap();
+        assert!(!gh_info.force_update);
+
+        let metri_policy = parse_metri_update_policy_json(
+            r#"{
+                "latest_version": "2.0.0",
+                "min_required_version": "2.0.0",
+                "force_update": true,
+                "update_required": true,
+                "update_message": "Wajib update ke v2.0 untuk paket langganan & promo aktif.",
+                "update_url": "https://colkeapp.reatoz.com/upgrade"
+            }"#,
+        )
+        .unwrap();
+
+        // 1. Metri forces update even when GitHub release body had no directive, while keeping GitHub's .dmg asset!
+        let merged =
+            merge_update_info(Ok(gh_info), Some(Ok(metri_policy.clone())), "1.6.1").unwrap();
+        assert!(merged.is_newer);
+        assert!(merged.force_update);
+        assert_eq!(merged.policy_source, "Metri + GitHub");
+        assert_eq!(
+            merged.asset_name.as_deref(),
+            Some("ColkeApp-v2.0.0-macos-arm64.dmg")
+        );
+        assert_eq!(
+            merged.force_reason.as_deref(),
+            Some("Wajib update ke v2.0 untuk paket langganan & promo aktif.")
+        );
+        assert_eq!(merged.release_url, "https://colkeapp.reatoz.com/upgrade");
+
+        // 2. Even if GitHub API is rate-limited/down, Metri policy alone enforces the mandatory update!
+        let fallback = merge_update_info(
+            Err("403 rate limit exceeded".into()),
+            Some(Ok(metri_policy)),
+            "1.6.1",
+        )
+        .unwrap();
+        assert!(fallback.is_newer);
+        assert!(fallback.force_update);
+        assert_eq!(fallback.latest_tag, "v2.0.0");
+        assert_eq!(fallback.policy_source, "Metri");
     }
 }

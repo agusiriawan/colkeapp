@@ -783,6 +783,11 @@ pub fn oem_bootloader_guidance(flavor: OsFlavor, lang: Language) -> &'static str
             "Infinix / Tecno / Itel (MediaTek/Unisoc) umumnya tidak memiliki Custom ROM resmi, namun banyak perangkat Treble yang bisa menjalankan GSI jika bootloader bisa dibuka.",
             "Infinix / Tecno / Itel rarely have official device-specific Custom ROMs, though Treble-enabled devices may boot GSIs if unlockable.",
         ),
+        OsFlavor::CarHeadUnit => tr(
+            lang,
+            "Car Head Unit Android (Pioneer / FYT / TS10 / UIS7862) memakai firmware MCU/CANBUS khusus mobil — hindari flash ROM generik karena bisa mematikan audio amplifier, radio FM, kontrol setir, dan kamera mundur.",
+            "Android Car Head Units (Pioneer / FYT / TS10 / UIS7862) rely on vehicle-specific MCU/CANBUS firmware — avoid generic ROMs as they can break audio amplifier, FM radio, steering wheel controls, and reverse camera.",
+        ),
         OsFlavor::Other => tr(
             lang,
             "Cek kebijakan unlock bootloader pabrikan dan selalu backup penuh data sebelum membuka bootloader (unlock akan menghapus seluruh data / factory reset).",

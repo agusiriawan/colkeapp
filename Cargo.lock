@@ -644,13 +644,14 @@ dependencies = [
 
 [[package]]
 name = "colke-app"
-version = "1.6.1"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "dirs",
  "eframe",
  "egui",
  "egui_extras",
+ "flate2",
  "image",
  "rustls",
  "serde",

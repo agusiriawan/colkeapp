@@ -39,15 +39,24 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             pill_col,
                         );
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(info.friendly_title())
                                     .size(21.0)
                                     .strong()
                                     .color(c.text),
                             );
+                            badge(
+                                ui,
+                                info.form_factor.full_label(lang),
+                                c.accent,
+                                c.bg_card_alt,
+                            );
                             let (fg, bg, _) = compat_colors(&c, info.compatibility);
                             badge(ui, info.os_flavor.label(), fg, bg);
+                            if let Some((w, h)) = info.screen_size {
+                                badge(ui, &format!("{w}×{h}"), c.text_secondary, c.bg_card_alt);
+                            }
                         });
                     });
 
@@ -59,7 +68,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             if busy {
                                 tr(lang, "Memindai...", "Scanning...")
                             } else {
-                                tr(lang, "Scan Ulang HP", "Rescan Device")
+                                info.form_factor.rescan_label(lang)
                             },
                             !busy,
                             c.accent_btn,
@@ -76,6 +85,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 } else {
                                     tr(lang, "▶ Live Remote", "▶ Live Remote")
                                 })
+                                .on_hover_text(info.form_factor.live_remote_tooltip(lang))
                                 .clicked()
                             {
                                 app.phone_stage_mode = if in_remote {
@@ -84,7 +94,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                     PhoneStageMode::LiveRemote
                                 };
                             }
-                            if ui.button("scrcpy").clicked() {
+                            let has_scrcpy = app.remote.scrcpy_binary.is_some();
+                            if ui
+                                .button("scrcpy")
+                                .on_hover_text(info.form_factor.scrcpy_tooltip(lang, has_scrcpy))
+                                .clicked()
+                            {
                                 app.trigger_launch_scrcpy();
                             }
                         }
@@ -722,14 +737,22 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         );
                         ui.add_space(6.0);
 
-                        ui.columns(4, |cols| {
-                            for (idx, &brand) in SetupBrand::OTHER.iter().enumerate() {
-                                if brand_tile(&mut cols[idx], &c, brand, app.setup_brand == brand) {
-                                    app.setup_brand = brand;
-                                    app.usb_guide_brand = brand.to_usb_guide_brand();
+                        for row in SetupBrand::OTHER.chunks(4) {
+                            ui.columns(4, |cols| {
+                                for (idx, &brand) in row.iter().enumerate() {
+                                    if brand_tile(
+                                        &mut cols[idx],
+                                        &c,
+                                        brand,
+                                        app.setup_brand == brand,
+                                    ) {
+                                        app.setup_brand = brand;
+                                        app.usb_guide_brand = brand.to_usb_guide_brand();
+                                    }
                                 }
-                            }
-                        });
+                            });
+                            ui.add_space(6.0);
+                        }
                     });
 
                 ui.add_space(12.0);
@@ -755,7 +778,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 .clicked()
                             {
                                 app.usb_guide_brand = app.setup_brand.to_usb_guide_brand();
-                                app.show_usb_guide_modal = true;
+                                app.active_tab = ActiveTab::Help;
                             }
                         });
                     });

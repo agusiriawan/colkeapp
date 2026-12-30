@@ -1,6 +1,7 @@
 //! Built-in Live Android Screen Preview + Interactive Tap/Swipe/Key Remote over ADB,
 //! plus 1-click `scrcpy` auto-discovery & high-FPS launcher.
 
+use crate::models::DeviceFormFactor;
 use chrono::Local;
 use egui::{ColorImage, Pos2, Rect};
 use image::imageops::FilterType;
@@ -14,7 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Maximum decoded preview width in pixels (keeps GPU texture upload crisp & fast).
-const MAX_PREVIEW_WIDTH: u32 = 440;
+const MAX_PREVIEW_WIDTH_PORTRAIT: u32 = 440;
+/// Slightly wider cap for landscape Tablet / Car Head Unit / STB screens so fine text stays razor-sharp.
+const MAX_PREVIEW_WIDTH_LANDSCAPE: u32 = 580;
 /// Idle interval between background `screencap` frames while streaming.
 const STREAM_INTERVAL_MS: u64 = 320;
 
@@ -340,10 +343,15 @@ pub fn decode_png_to_remote_frame(bytes: &[u8]) -> Result<RemoteFrame, String> {
     let orig_w = dyn_img.width();
     let orig_h = dyn_img.height();
 
-    let preview = if orig_w > MAX_PREVIEW_WIDTH {
-        let ratio = MAX_PREVIEW_WIDTH as f32 / orig_w as f32;
+    let max_w = if orig_w > orig_h {
+        MAX_PREVIEW_WIDTH_LANDSCAPE
+    } else {
+        MAX_PREVIEW_WIDTH_PORTRAIT
+    };
+    let preview = if orig_w > max_w {
+        let ratio = max_w as f32 / orig_w as f32;
         let target_h = ((orig_h as f32 * ratio).round() as u32).max(1);
-        dyn_img.resize_exact(MAX_PREVIEW_WIDTH, target_h, FilterType::Triangle)
+        dyn_img.resize_exact(max_w, target_h, FilterType::Triangle)
     } else {
         dyn_img
     };
@@ -505,20 +513,22 @@ pub fn find_scrcpy_binary() -> Option<String> {
 }
 
 /// Launches `scrcpy` attached to `serial`, passing ColkeApp's resolved `ADB` binary
-/// so `scrcpy` works even when ADB is bundled or managed inside ColkeApp.
+/// and a clean form-factor-aware window title (`Phone`, `Tablet`, `STB`, `Head Unit`).
 pub fn launch_scrcpy(
     scrcpy_bin: &str,
     adb_bin: &str,
     serial: &str,
     device_title: &str,
+    form_factor: DeviceFormFactor,
 ) -> Result<String, String> {
-    let title = format!("ColkeApp Remote — {device_title}");
+    let tag = form_factor.scrcpy_tag();
+    let title = format!("ColkeApp Remote — {tag} · {device_title}");
     Command::new(scrcpy_bin)
         .env("ADB", adb_bin)
         .args(["-s", serial, "--window-title", &title])
         .spawn()
         .map_err(|e| format!("Gagal menjalankan scrcpy ({scrcpy_bin}): {e}"))?;
-    Ok(format!("scrcpy diluncurkan untuk {device_title}"))
+    Ok(format!("scrcpy diluncurkan untuk {tag} · {device_title}"))
 }
 
 #[cfg(test)]

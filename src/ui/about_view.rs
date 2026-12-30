@@ -96,6 +96,17 @@ const SUPPORTED_BRANDS: &[SupportedBrandEntry] = &[
         protected_locks: "Play Services, Play Store, SystemUI, Google Authenticator",
     },
     SupportedBrandEntry {
+        brand: "Car Head Unit (Pioneer / FYT / TS10 / Android HU)",
+        os_rom: "Android 10–14 Head Unit (9\" / 10\" · 8GB/128GB · UIS7862 / TS10 / TS18 / XYAuto)",
+        tier_id: "PRESET + PERISAI MOBIL",
+        tier_en: "PRESET + CAR SHIELD",
+        tier_kind: BrandSupportTier::Dedicated,
+        examples: "Pioneer Android 14 (9\"/10\"), FYT UIS7862/8581, Topway TS10/TS18, Teyes, Junsun, Nakamichi, Orca, Sansui, Mirai, Asuka",
+        preset_id: "2 Preset: Car Head Unit Safe Clean & Car Head Unit Minimalist (hapus toko/peta/suara China & bloat HP tak terpakai).",
+        preset_en: "2 Presets: Car Head Unit Safe Clean & Minimalist (removes Chinese stores/maps/voice & unused phone bloat).",
+        protected_locks: "Apple CarPlay & Android Auto (ZLink/CarLink/TLink/SpeedPlay/Gearhead), GPS/Offline Maps, Radio FM, Bluetooth, SWC/CANBUS, MCU, Kamera Mundur, DSP/EQ & Video Out",
+    },
+    SupportedBrandEntry {
         brand: "Motorola / Nothing / CMF",
         os_rom: "MyUX / Hello UI / Nothing OS",
         tier_id: "UNIVERSAL + UAD-ng",
@@ -142,6 +153,44 @@ struct ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
+    ChangelogRelease {
+        version: "v1.7.0",
+        date: "2026-12-30",
+        headline_id: "Debloater Car Head Unit, Menu Help/Panduan, Visual Adaptif HP/Tablet/STB/Head Unit & Opsi Force Update",
+        headline_en: "Car Head Unit Debloater, Help/Guide Menu, Adaptive Phone/Tablet/STB/Head Unit Stage & Force Update",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Car Head Unit Debloater + Perisai Keamanan Mobil**: deteksi otomatis Pioneer Android 14 (9\"/10\" · 8GB/128GB), FYT UIS7862/8581, Topway TS10/TS18, Teyes, Junsun, Nakamichi, Orca, Sansui, dll., lengkap dengan 2 preset khusus dan kunci keras pelindung **Apple CarPlay / Android Auto, SWC / CANBUS, MCU, Radio FM, Bluetooth, Kamera Mundur, DSP/EQ, Video Out & GPS/Peta Offline**.",
+                text_en: "**Car Head Unit Debloater + Automotive Critical Shield**: auto-detects Pioneer Android 14 (9\"/10\" · 8GB/128GB), FYT UIS7862/8581, Topway TS10/TS18, Teyes, Junsun, Nakamichi, Orca, Sansui, etc., with 2 tailored presets and hard protection locks for **Apple CarPlay / Android Auto, SWC / CANBUS, MCU, FM Radio, Bluetooth, Reverse Camera, DSP/EQ, Video Out & GPS/Offline Maps**.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "Menu khusus **`Help / Panduan`** di bar atas: 3 kartu cek kesiapan koneksi live, panduan USB & Wi-Fi ADB tiap merek HP/Tablet + panduan khusus Car Head Unit (Hotspot Wi-Fi ADB & Dual-USB OTG), alur kerja 4 langkah, dan FAQ.",
+                text_en: "Dedicated **`Help / Guide`** menu in the top bar: 3 live readiness cards, per-brand USB & Wi-Fi ADB setup steps plus a Car Head Unit guide (Hotspot Wi-Fi ADB & Dual-USB OTG), 4-step workflow, and FAQ.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Gambar Device, Info, Live Remote & `scrcpy` Adaptif**: bezel kiri, layout layar, label (`Info HP` / `Info Tablet` / `Info STB` / `Info Head Unit`), preview Standby (`TABLET`, `STB / TV`, `CAR HU`), serta judul & tooltip `scrcpy` otomatis menyesuaikan perangkat yang terkoneksi — lengkap dengan tombol sentuh kapasitif kiri interaktif pada Car Head Unit dan orientasi otomatis Live Remote Tablet.",
+                text_en: "**Adaptive Device Stage, Info, Live Remote & `scrcpy`**: left hardware bezel, screen layouts, labels (`Phone` / `Tablet` / `STB` / `Head Unit`), Standby tiles (`TABLET`, `STB / TV`, `CAR HU`), and `scrcpy` window titles/tooltips automatically match the connected hardware — including an interactive capacitive touch strip on Car Head Units and auto-orientation for Tablet Live Remote.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Security,
+                text_id: "**Opsi Force Update (Update Wajib)**: dukungan kebijakan pembaruan wajib terpusat (dengan fallback direktif GitHub Releases) dan modal pengunci profesional untuk kesiapan paket layanan/promo ke depan, sambil menjaga update biasa tetap opsional.",
+                text_en: "**Force Update (Mandatory Update) Support**: centralized mandatory update policy enforcement (with GitHub Releases directive fallback) and a non-dismissible upgrade dialog for future plan/promo transitions while keeping standard updates optional.",
+            },
+            ChangelogItem {
+                tag: "PREVIEW",
+                kind: ChangeKind::Security,
+                text_id: "Clue fitur mendatang — **Menu Experimental**: fondasi Custom ROM & STB Armbian Server terus disempurnakan di balik layar dan akan dimunculkan untuk publik setelah seluruh pengujian perangkat fisik selesai.",
+                text_en: "Upcoming feature clue — **Experimental Menu**: Custom ROM & STB Armbian Server foundations continue to be refined internally and will unlock publicly once physical hardware validation is complete.",
+            },
+        ],
+    },
     ChangelogRelease {
         version: "v1.6.1",
         date: "2026-12-30",
@@ -734,7 +783,16 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                     subtle_card_frame(c).show(ui, |ui| match res {
                         Ok(info) if info.is_newer => {
                             ui.horizontal_wrapped(|ui| {
-                                badge(ui, "UPDATE TERSEDIA", c.amber, c.amber_bg);
+                                if info.force_update {
+                                    badge(
+                                        ui,
+                                        tr(lang, "UPDATE WAJIB", "REQUIRED UPDATE"),
+                                        c.red,
+                                        c.red_bg,
+                                    );
+                                } else {
+                                    badge(ui, "UPDATE TERSEDIA", c.amber, c.amber_bg);
+                                }
                                 ui.label(
                                     RichText::new(format!(
                                         "{} {} ({}: {})",
@@ -758,14 +816,28 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                 ui.hyperlink_to(
                                     RichText::new(tr(
                                         lang,
-                                        "Buka GitHub Releases →",
-                                        "Open GitHub Releases →",
+                                        "Buka Halaman Update →",
+                                        "Open Update Page →",
                                     ))
                                     .color(c.accent)
                                     .strong(),
                                     &info.release_url,
                                 );
                             });
+                            if let Some(reason) = &info.force_reason
+                                && !reason.trim().is_empty()
+                            {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(reason)
+                                        .size(11.5)
+                                        .color(if info.force_update {
+                                            c.red
+                                        } else {
+                                            c.text_secondary
+                                        }),
+                                );
+                            }
                         }
                         Ok(info) => {
                             ui.horizontal(|ui| {

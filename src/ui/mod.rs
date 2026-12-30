@@ -1,12 +1,14 @@
 pub mod about_view;
 pub mod device_view;
 pub mod experimental_view;
+pub mod help_view;
 pub mod history_view;
 pub mod kpi_view;
 pub mod packages_view;
 pub mod perf_views;
 pub mod phone_stage;
 pub mod presets_view;
+pub mod stb_view;
 pub mod tools_view;
 pub mod wizard_bar;
 

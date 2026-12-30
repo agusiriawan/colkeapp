@@ -805,6 +805,8 @@ mod tests {
             build_incremental: "OS3.0.301.0.WMFIDXM".into(),
             os_flavor: OsFlavor::HyperOS,
             os_display: "HyperOS (OS3.0.301.0.WMFIDXM)".into(),
+            form_factor: crate::models::DeviceFormFactor::Phone,
+            screen_size: Some((1220, 2712)),
             bootloader_state: "green".into(),
             users: vec![],
             storage: None,

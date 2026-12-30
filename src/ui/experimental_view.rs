@@ -1,4 +1,4 @@
-use crate::app::{ColkeApp, ExperimentalRomFilter};
+use crate::app::{ColkeApp, ExperimentalRomFilter, ExperimentalSubTab};
 use crate::experimental::{
     CustomRomReport, ExperimentalDeviceProfile, GkiStatus, RomCategory, RomRepoMatch,
     RomSupportStatus, oem_bootloader_guidance,
@@ -7,13 +7,85 @@ use crate::i18n::{Language, tr};
 use crate::models::AdbConnectionState;
 use crate::ui::{
     ThemeColors, ToolIconKind, badge, card_frame, primary_button, section_kicker, status_dot,
-    subtle_card_frame, tool_icon,
+    stb_view, subtle_card_frame, tool_icon,
 };
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
 
 pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let c = app.colors();
     let lang = app.settings.language;
+
+    // Top mode switcher inside Experimental Lab: Android Custom ROM vs STB Server & CasaOS
+    Frame::new()
+        .fill(c.bg_card)
+        .stroke(Stroke::new(1.0, c.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, "EXPERIMENTAL LAB", c.amber, c.amber_bg);
+                ui.add_space(6.0);
+
+                let rom_active = app.experimental_subtab == ExperimentalSubTab::AndroidRom;
+                let stb_active = app.experimental_subtab == ExperimentalSubTab::StbServer;
+
+                if ui
+                    .selectable_label(
+                        rom_active,
+                        RichText::new(tr(
+                            lang,
+                            "Android Custom ROM & SoC",
+                            "Android Custom ROM & SoC",
+                        ))
+                        .size(12.5)
+                        .strong(),
+                    )
+                    .clicked()
+                {
+                    app.experimental_subtab = ExperimentalSubTab::AndroidRom;
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(
+                        stb_active,
+                        RichText::new(tr(
+                            lang,
+                            "STB Armbian Server (HG680-P / B860H)",
+                            "STB Armbian Server (HG680-P / B860H)",
+                        ))
+                        .size(12.5)
+                        .strong(),
+                    )
+                    .clicked()
+                {
+                    app.experimental_subtab = ExperimentalSubTab::StbServer;
+                }
+                badge(ui, "PHASE 1+2", c.green, c.green_bg);
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let hide_hint = if cfg!(target_os = "macos") {
+                        tr(lang, "Sembunyikan (Cmd+Shift+X)", "Hide (Cmd+Shift+X)")
+                    } else {
+                        tr(lang, "Sembunyikan (Ctrl+Shift+X)", "Hide (Ctrl+Shift+X)")
+                    };
+                    if ui
+                        .button(tr(lang, "Sembunyikan", "Hide"))
+                        .on_hover_text(hide_hint)
+                        .clicked()
+                    {
+                        app.toggle_experimental_mode();
+                    }
+                });
+            });
+        });
+
+    ui.add_space(8.0);
+
+    if app.experimental_subtab == ExperimentalSubTab::StbServer {
+        stb_view::render(app, ui);
+        return;
+    }
+
     let is_connected = app
         .active_device_info
         .as_ref()
@@ -27,7 +99,6 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
     let mut trigger_probe = false;
     let mut trigger_copy_spec = false;
-    let mut trigger_hide_experimental = false;
     let mut copy_codename: Option<String> = None;
     let mut trigger_rom_lookup: Option<(
         String,
@@ -74,18 +145,6 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let busy = app.is_busy();
-                    let hide_hint = if cfg!(target_os = "macos") {
-                        tr(lang, "Sembunyikan (Cmd+Shift+X)", "Hide (Cmd+Shift+X)")
-                    } else {
-                        tr(lang, "Sembunyikan (Ctrl+Shift+X)", "Hide (Ctrl+Shift+X)")
-                    };
-                    if ui
-                        .button(tr(lang, "Sembunyikan", "Hide"))
-                        .on_hover_text(hide_hint)
-                        .clicked()
-                    {
-                        trigger_hide_experimental = true;
-                    }
                     if is_connected
                         && primary_button(
                             ui,
@@ -252,10 +311,6 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ui.add_space(12.0);
         });
 
-    if trigger_hide_experimental {
-        app.toggle_experimental_mode();
-        return;
-    }
     if trigger_probe {
         app.trigger_experimental_probe();
     }
@@ -705,7 +760,7 @@ fn render_repo_lookup_bar(
                 && ui
                     .button(format!(
                         "{} (`{}`)",
-                        tr(lang, "Pakai HP Terhubung", "Use Connected Phone"),
+                        tr(lang, "Pakai Perangkat Terhubung", "Use Connected Device"),
                         prof.codename
                     ))
                     .clicked()

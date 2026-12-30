@@ -159,6 +159,7 @@ pub enum OsFlavor {
     Motorola,
     Nothing,
     StockAndroid,
+    CarHeadUnit,
     Other,
 }
 
@@ -174,6 +175,7 @@ impl OsFlavor {
             Self::Motorola => "Motorola MyUX / Hello UI",
             Self::Nothing => "Nothing OS",
             Self::StockAndroid => "Google Pixel / Stock Android",
+            Self::CarHeadUnit => "Car Head Unit (Android Automotive / HU)",
             Self::Other => "Android OEM",
         }
     }
@@ -188,8 +190,199 @@ impl OsFlavor {
             Self::Motorola => "motorola",
             Self::Nothing => "nothing",
             Self::StockAndroid => "google",
+            Self::CarHeadUnit => "carhu",
             Self::Other => "generic",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DeviceFormFactor {
+    #[default]
+    Phone,
+    Tablet,
+    Stb,
+    CarHeadUnit,
+}
+
+impl DeviceFormFactor {
+    pub fn short_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "HP", "Phone"),
+            Self::Tablet => "Tablet",
+            Self::Stb => "STB",
+            Self::CarHeadUnit => "Head Unit",
+        }
+    }
+
+    pub fn full_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Smartphone Android", "Android Smartphone"),
+            Self::Tablet => tr(lang, "Tablet Android", "Android Tablet"),
+            Self::Stb => tr(lang, "STB / Android TV Box", "STB / Android TV Box"),
+            Self::CarHeadUnit => tr(lang, "Car Head Unit", "Car Head Unit"),
+        }
+    }
+
+    pub fn info_tab_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Info HP", "Phone"),
+            Self::Tablet => tr(lang, "Info Tablet", "Tablet"),
+            Self::Stb => tr(lang, "Info STB", "STB"),
+            Self::CarHeadUnit => tr(lang, "Info Head Unit", "Head Unit"),
+        }
+    }
+
+    pub fn rescan_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Scan Ulang HP", "Rescan Phone"),
+            Self::Tablet => tr(lang, "Scan Ulang Tablet", "Rescan Tablet"),
+            Self::Stb => tr(lang, "Scan Ulang STB", "Rescan STB"),
+            Self::CarHeadUnit => tr(lang, "Scan Ulang Head Unit", "Rescan Head Unit"),
+        }
+    }
+
+    pub fn allow_prompt_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Ketuk Allow di layar HP", "Tap Allow on phone"),
+            Self::Tablet => tr(lang, "Ketuk Allow di layar Tablet", "Tap Allow on tablet"),
+            Self::Stb => tr(
+                lang,
+                "Tekan Allow di layar TV / STB",
+                "Press Allow on TV / STB",
+            ),
+            Self::CarHeadUnit => tr(
+                lang,
+                "Ketuk Allow di layar Head Unit",
+                "Tap Allow on Head Unit",
+            ),
+        }
+    }
+
+    pub fn capturing_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Memuat layar HP...", "Capturing phone screen..."),
+            Self::Tablet => tr(lang, "Memuat layar Tablet...", "Capturing tablet screen..."),
+            Self::Stb => tr(lang, "Memuat layar TV / STB...", "Capturing STB display..."),
+            Self::CarHeadUnit => tr(
+                lang,
+                "Memuat layar Head Unit...",
+                "Capturing Head Unit screen...",
+            ),
+        }
+    }
+
+    pub fn wake_hint_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(
+                lang,
+                "Coba nyalakan layar HP / scrcpy",
+                "Wake phone or use scrcpy",
+            ),
+            Self::Tablet => tr(
+                lang,
+                "Coba nyalakan layar Tablet / scrcpy",
+                "Wake tablet or use scrcpy",
+            ),
+            Self::Stb => tr(
+                lang,
+                "Pastikan output HDMI aktif / pakai scrcpy",
+                "Check HDMI output or use scrcpy",
+            ),
+            Self::CarHeadUnit => tr(
+                lang,
+                "Pastikan layar Head Unit menyala / pakai scrcpy",
+                "Ensure Head Unit screen is awake or use scrcpy",
+            ),
+        }
+    }
+
+    pub fn type_hint_label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(lang, "Ketik teks ke HP...", "Type to phone..."),
+            Self::Tablet => tr(lang, "Ketik teks ke Tablet...", "Type to tablet..."),
+            Self::Stb => tr(lang, "Ketik teks ke STB...", "Type to STB..."),
+            Self::CarHeadUnit => tr(lang, "Ketik teks ke Head Unit...", "Type to Head Unit..."),
+        }
+    }
+
+    pub fn live_remote_tooltip(self, lang: Language) -> &'static str {
+        match self {
+            Self::Phone => tr(
+                lang,
+                "Preview layar HP live & kontrol langsung dengan klik/tap atau drag/swipe.",
+                "Live phone screen preview with direct click/tap & drag/swipe control.",
+            ),
+            Self::Tablet => tr(
+                lang,
+                "Preview layar Tablet live & kontrol langsung dengan klik/tap atau drag/swipe.",
+                "Live tablet screen preview with direct click/tap & drag/swipe control.",
+            ),
+            Self::Stb => tr(
+                lang,
+                "Preview output layar TV / STB live & kirim navigasi, klik, atau teks via ADB.",
+                "Live STB / TV display preview with direct ADB navigation, click & text input.",
+            ),
+            Self::CarHeadUnit => tr(
+                lang,
+                "Preview layar Car Head Unit live & kontrol sentuh + tombol samping langsung via ADB.",
+                "Live Car Head Unit screen preview with direct touch & side-strip control via ADB.",
+            ),
+        }
+    }
+
+    pub fn scrcpy_tooltip(self, lang: Language, has_scrcpy: bool) -> &'static str {
+        if !has_scrcpy {
+            return tr(
+                lang,
+                "scrcpy belum terpasang — klik untuk melihat panduan instalasi cepat 1-baris.",
+                "scrcpy not found — click for 1-line install instructions.",
+            );
+        }
+        match self {
+            Self::Phone => tr(
+                lang,
+                "Buka mirror layar HP 60fps via scrcpy (menggunakan ADB ColkeApp).",
+                "Launch 60fps low-latency phone mirroring via scrcpy (reusing ColkeApp's ADB).",
+            ),
+            Self::Tablet => tr(
+                lang,
+                "Buka mirror layar Tablet 60fps via scrcpy (menggunakan ADB ColkeApp).",
+                "Launch 60fps low-latency tablet mirroring via scrcpy (reusing ColkeApp's ADB).",
+            ),
+            Self::Stb => tr(
+                lang,
+                "Buka mirror output layar STB / TV 60fps via scrcpy (menggunakan ADB ColkeApp).",
+                "Launch 60fps STB / TV display mirroring via scrcpy (reusing ColkeApp's ADB).",
+            ),
+            Self::CarHeadUnit => tr(
+                lang,
+                "Buka mirror layar Car Head Unit 60fps via scrcpy (menggunakan ADB ColkeApp).",
+                "Launch 60fps Car Head Unit mirroring via scrcpy (reusing ColkeApp's ADB).",
+            ),
+        }
+    }
+
+    pub fn scrcpy_tag(self) -> &'static str {
+        match self {
+            Self::Phone => "Phone",
+            Self::Tablet => "Tablet",
+            Self::Stb => "STB",
+            Self::CarHeadUnit => "Head Unit",
+        }
+    }
+
+    pub fn standby_tag(self) -> &'static str {
+        match self {
+            Self::Phone => "PHONE",
+            Self::Tablet => "TABLET",
+            Self::Stb => "STB / TV BOX",
+            Self::CarHeadUnit => "CAR HEAD UNIT",
+        }
+    }
+
+    pub fn is_landscape_preferred(self) -> bool {
+        matches!(self, Self::Tablet | Self::Stb | Self::CarHeadUnit)
     }
 }
 
@@ -207,6 +400,10 @@ pub struct DeviceInfo {
     pub build_incremental: String,
     pub os_flavor: OsFlavor,
     pub os_display: String,
+    #[serde(default)]
+    pub form_factor: DeviceFormFactor,
+    #[serde(default)]
+    pub screen_size: Option<(u32, u32)>,
     pub bootloader_state: String,
     pub users: Vec<UserProfileInfo>,
     pub storage: Option<StorageInfo>,
@@ -1054,6 +1251,10 @@ pub struct UpdateCheckInfo {
     pub asset_download_url: Option<String>,
     pub asset_size_bytes: u64,
     pub is_newer: bool,
+    pub force_update: bool,
+    pub min_required_version: Option<String>,
+    pub force_reason: Option<String>,
+    pub policy_source: String,
 }
 
 #[derive(Debug, Clone)]

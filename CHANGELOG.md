@@ -2,6 +2,26 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.7.0] - 2026-12-30
+
+### Added
+- **Car Head Unit Debloater & Automotive Critical Shield (`src/adb.rs`, `src/presets.rs`, `src/models.rs`)**:
+  - Automatic detection for Android Car Head Units including **Pioneer Android 14 (9"/10" · 8GB/128GB)**, FYT/SYU (`UIS7862`/`UIS8581`), Topway (`TS10`/`TS18`), XYAuto, Teyes, Junsun, Nakamichi, Orca, Sansui, Mirai, Asuka, Atoto, and Joying.
+  - Dedicated **Car Head Unit Critical Shield** that hard-locks essential automotive subsystems so they can never be uninstalled by mistake: **Apple CarPlay & Android Auto** (`ZLink`, `CarLink`, `TLink`, `SpeedPlay`, `AutoKit`, `WebLink`, `Gearhead`), **Steering Wheel Controls (SWC) & CANBUS / MCU**, **FM Radio**, **Bluetooth Hands-Free & A2DP Audio**, **Reverse / 360 Camera**, **DSP / Equalizer**, **Video Out**, and **GPS / Offline Maps**.
+  - Added 2 tailored presets: **`Car Head Unit Safe Clean`** and **`Car Head Unit Minimalist (CarPlay / AA Focus)`**.
+- **Dedicated `Help / Panduan` Menu in Top Bar (`src/ui/help_view.rs`, `src/app.rs`)**:
+  - Interactive device onboarding guide right from the top navigation bar: 3 live readiness cards (ADB Engine, Device Connection, RSA Authorization), step-by-step USB & Wi-Fi ADB instructions for every major Android brand plus **Car Head Unit (Phone Hotspot Wi-Fi ADB & Dual-USB OTG)**, 4-step safe debloat workflow, and troubleshooting FAQ.
+- **Adaptive Hardware Stage, Labels, Live Remote & `scrcpy` for Phone, Tablet, STB & Car Head Unit (`src/models.rs`, `src/adb.rs`, `src/ui/phone_stage.rs`, `src/ui/device_view.rs`, `src/remote.rs`)**:
+  - Automatic **`DeviceFormFactor`** classification (`Phone`, `Tablet`, `Stb`, `CarHeadUnit`) plus physical screen resolution detection (`wm size`) — accurately identifying smartphones, tablets (e.g. Redmi Pad Pro, Xiaomi Pad, Galaxy Tab via `ro.build.characteristics` & `sw600dp`), Set-Top Boxes / Android TV boxes, and Car Head Units.
+  - 4 bespoke vector hardware mockups in the left stage: **Smartphone**, **Tablet** (landscape by default + automatic portrait rotation during portrait Live Remote), **Car Head Unit** (9"/10" double-DIN fascia with an **interactive left capacitive touch strip** for `⏻`, `⌂`, `◀`, `+`, `−`), and **STB / Android TV** (16:9 TV display linked via HDMI to a physical Set-Top Box chassis with LED, IR window & port strip).
+  - Form-factor-aware UI labels (`Info HP` / `Info Tablet` / `Info STB` / `Info Head Unit`, `Scan Ulang ...`, Live Remote placeholders & sharper landscape preview) and tailored `scrcpy` window titles & tooltips (`ColkeApp Remote — Tablet / STB / Head Unit / Phone · ...`), plus **`TABLET`**, **`STB / TV`**, and **`CAR HU`** tiles in Standby setup preview.
+- **Force Update (Mandatory Update) Support (`src/network.rs`, `src/app.rs`, `src/ui/about_view.rs`)**:
+  - Supports remote mandatory update enforcement integrated with Metri's centralized update policy endpoint (`GET /api/v1/app/update-policy`) plus GitHub Releases fallback directives (`min-version`, `force-update`, `force-reason`).
+  - Non-dismissible, workspace-locking **Mandatory Update** modal with custom service/plan/promo notices, in-modal download progress, post-download confirmation, re-check, and clean quit option — while keeping regular updates optional and dismissible as before.
+
+### Coming Soon (Preview Clue)
+- **Menu `Experimental` (Custom ROM, Bootloader & STB Armbian Server)**: Modul lab internal terus disempurnakan dan masih disembunyikan selama masa uji coba perangkat fisik; akan dibuka secara resmi untuk publik setelah kesiapan Custom ROM, bootloader, dan alur flashing terverifikasi penuh.
+
 ## [1.6.1] - 2026-12-30
 
 ### Fixed

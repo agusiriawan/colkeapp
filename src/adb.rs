@@ -1,9 +1,9 @@
 use crate::history::{apk_backups_dir, media_backups_dir, media_preview_dir};
 use crate::models::{
     ActionResultRecord, AdbConnectionState, AdbDeviceSummary, CacheEntry, CacheScanReport,
-    CheckItem, CheckLevel, CompatibilityStatus, DebloatAction, DeviceInfo, KnownPackageMeta,
-    MediaCleanResult, MediaFileEntry, MediaKind, MemoryScanReport, OsFlavor, PackageEntry, RamInfo,
-    RunningProcessInfo, StorageInfo, UserProfileInfo,
+    CheckItem, CheckLevel, CompatibilityStatus, DebloatAction, DeviceFormFactor, DeviceInfo,
+    KnownPackageMeta, MediaCleanResult, MediaFileEntry, MediaKind, MemoryScanReport, OsFlavor,
+    PackageEntry, RamInfo, RunningProcessInfo, StorageInfo, UserProfileInfo,
 };
 use crate::network::managed_adb_path;
 use crate::presets::{
@@ -186,19 +186,33 @@ impl AdbClient {
                             .into(),
                     ),
                 });
+                let unauth_model = summary.model.clone().unwrap_or_default();
+                let unauth_codename = summary.device_codename.clone().unwrap_or_default();
+                let unauth_product = summary.product.clone().unwrap_or_default();
+                let unauth_ff = detect_device_form_factor(
+                    &HashMap::new(),
+                    OsFlavor::Other,
+                    "",
+                    &unauth_model,
+                    &unauth_codename,
+                    &unauth_product,
+                    None,
+                );
                 return DeviceInfo {
                     serial: summary.serial.clone(),
                     connection_state: summary.state.clone(),
                     manufacturer: String::new(),
                     brand: String::new(),
-                    model: summary.model.clone().unwrap_or_default(),
-                    device_codename: summary.device_codename.clone().unwrap_or_default(),
-                    product_name: summary.product.clone().unwrap_or_default(),
+                    model: unauth_model,
+                    device_codename: unauth_codename,
+                    product_name: unauth_product,
                     android_version: "?".into(),
                     sdk_int: 0,
                     build_incremental: String::new(),
                     os_flavor: OsFlavor::Other,
                     os_display: "Unauthorized".into(),
+                    form_factor: unauth_ff,
+                    screen_size: None,
                     bootloader_state: "?".into(),
                     users: vec![],
                     storage: None,
@@ -218,19 +232,33 @@ impl AdbClient {
                             .into(),
                     ),
                 });
+                let off_model = summary.model.clone().unwrap_or_default();
+                let off_codename = summary.device_codename.clone().unwrap_or_default();
+                let off_product = summary.product.clone().unwrap_or_default();
+                let off_ff = detect_device_form_factor(
+                    &HashMap::new(),
+                    OsFlavor::Other,
+                    "",
+                    &off_model,
+                    &off_codename,
+                    &off_product,
+                    None,
+                );
                 return DeviceInfo {
                     serial: summary.serial.clone(),
                     connection_state: summary.state.clone(),
                     manufacturer: String::new(),
                     brand: String::new(),
-                    model: summary.model.clone().unwrap_or_default(),
-                    device_codename: summary.device_codename.clone().unwrap_or_default(),
-                    product_name: summary.product.clone().unwrap_or_default(),
+                    model: off_model,
+                    device_codename: off_codename,
+                    product_name: off_product,
                     android_version: "?".into(),
                     sdk_int: 0,
                     build_incremental: String::new(),
                     os_flavor: OsFlavor::Other,
                     os_display: "Offline".into(),
+                    form_factor: off_ff,
+                    screen_size: None,
                     bootloader_state: "?".into(),
                     users: vec![],
                     storage: None,
@@ -474,6 +502,14 @@ impl AdbClient {
                     fix_hint: None,
                 });
             }
+            OsFlavor::CarHeadUnit => {
+                checks.push(CheckItem {
+                    title: format!("Deteksi Car Head Unit: {os_display}"),
+                    level: CheckLevel::Pass,
+                    detail: "Perisai Keamanan Car Head Unit AKTIF — Apple CarPlay / Android Auto (ZLink/CarLink/TLink/SpeedPlay/Gearhead), Radio FM, Bluetooth Hands-Free, Kontrol Kemudi (SWC) & CANBUS, MCU, Kamera Mundur/360, DSP/EQ, Video Out & GPS Peta Offline otomatis dikunci aman.".into(),
+                    fix_hint: None,
+                });
+            }
             _ => {
                 checks.push(CheckItem {
                     title: format!("Deteksi ROM: {os_display}"),
@@ -499,6 +535,21 @@ impl AdbClient {
             .ok()
             .and_then(|s| parse_df_data(&s));
 
+        let screen_size = self
+            .shell(&summary.serial, &["wm", "size"])
+            .ok()
+            .and_then(|s| parse_wm_size(&s));
+
+        let form_factor = detect_device_form_factor(
+            &props,
+            os_flavor,
+            &brand,
+            &model,
+            &device_codename,
+            &product_name,
+            screen_size,
+        );
+
         let compatibility = if has_fail {
             CompatibilityStatus::Unsupported
         } else if has_warn {
@@ -520,6 +571,8 @@ impl AdbClient {
             build_incremental,
             os_flavor,
             os_display,
+            form_factor,
+            screen_size,
             bootloader_state,
             users,
             storage,
@@ -2054,6 +2107,9 @@ fn detect_os_flavor(
     incremental: &str,
 ) -> (OsFlavor, String) {
     let brand_l = brand.to_lowercase();
+    if let Some(hu_disp) = detect_car_head_unit(props, brand, incremental) {
+        return (OsFlavor::CarHeadUnit, hu_disp);
+    }
     if let Some(mi_os) = props.get("ro.mi.os.version.name")
         && !mi_os.is_empty()
     {
@@ -2160,6 +2216,347 @@ fn detect_os_flavor(
         );
     }
     (OsFlavor::Other, format!("{brand} ({incremental})"))
+}
+
+/// Detects Android Car Head Units (Pioneer Android HU, FYT/SYU, Topway TS10/TS18,
+/// UIS7862/UIS8581, XYAuto, Teyes, Junsun, Mekede, Nakamichi, Orca, Sansui, Mirai,
+/// Asuka, DHD, Atoto, Joying, or `ro.build.characteristics=automotive`).
+fn detect_car_head_unit(
+    props: &HashMap<String, String>,
+    brand: &str,
+    incremental: &str,
+) -> Option<String> {
+    let characteristics = props
+        .get("ro.build.characteristics")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let model = props
+        .get("ro.product.model")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let manufacturer = props
+        .get("ro.product.manufacturer")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let device = props
+        .get("ro.product.device")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let display = props
+        .get("ro.build.display.id")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let platform = props
+        .get("ro.board.platform")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let fyt_ver = props
+        .get("ro.build.fytmanufacturer")
+        .or_else(|| props.get("sys.fyt.systemobd"))
+        .or_else(|| props.get("ro.fyt.uiid"))
+        .or_else(|| props.get("ro.syu.ver"));
+    let topway_ver = props
+        .get("ro.topway.version")
+        .or_else(|| props.get("persist.ts.version"))
+        .or_else(|| props.get("ro.ts.version"));
+
+    let hay = format!(
+        "{} {manufacturer} {model} {device} {display} {platform}",
+        brand.to_lowercase()
+    );
+
+    let hu_brands = [
+        "pioneer",
+        "teyes",
+        "junsun",
+        "mekede",
+        "navifly",
+        "joying",
+        "dasaita",
+        "atoto",
+        "eonon",
+        "xtrons",
+        "nakamichi",
+        "orca",
+        "sansui",
+        "mirai",
+        "asuka",
+        "skeleton",
+        "klyde",
+        "ownice",
+        "hizpo",
+        "podofo",
+        "idoking",
+        "xyauto",
+        "topway",
+        "headunit",
+        "carplay",
+        "8227l",
+        "ac8257",
+        "ac8259",
+        "uis7862",
+        "uis8581",
+        "ts10",
+        "ts18",
+    ];
+    let has_hu_marker = characteristics.contains("automotive")
+        || fyt_ver.is_some()
+        || topway_ver.is_some()
+        || hu_brands.iter().any(|k| hay.contains(k))
+        || (hay.contains("fyt")
+            && (hay.contains("ums512") || hay.contains("car") || hay.contains("sp9863")))
+        || (hay.contains("dhd")
+            && (hay.contains("car") || hay.contains("auto") || hay.contains("ac82")));
+
+    if !has_hu_marker {
+        return None;
+    }
+
+    let and_ver = props
+        .get("ro.build.version.release")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Android");
+
+    let tag = if hay.contains("pioneer") {
+        "Pioneer Car Head Unit"
+    } else if fyt_ver.is_some() || hay.contains("fyt") || hay.contains("uis7862") {
+        "FYT / UIS Car Head Unit"
+    } else if topway_ver.is_some()
+        || hay.contains("ts10")
+        || hay.contains("ts18")
+        || hay.contains("topway")
+    {
+        "Topway TS Car Head Unit"
+    } else if hay.contains("xyauto") || hay.contains("8227l") || hay.contains("ac825") {
+        "XYAuto / AC82xx Car Head Unit"
+    } else if !brand.trim().is_empty()
+        && !brand.eq_ignore_ascii_case("alps")
+        && !brand.eq_ignore_ascii_case("sprd")
+    {
+        return Some(format!("{brand} Car Head Unit (Android {and_ver})"));
+    } else {
+        "Android Car Head Unit"
+    };
+
+    let suffix = if incremental.is_empty() {
+        format!("Android {and_ver}")
+    } else {
+        format!("Android {and_ver} · {incremental}")
+    };
+    Some(format!("{tag} ({suffix})"))
+}
+
+/// Parses `adb shell wm size` output (e.g. `Physical size: 1600x2560`, preferring `Override size:` if set).
+pub fn parse_wm_size(raw: &str) -> Option<(u32, u32)> {
+    let mut physical = None;
+    let mut override_sz = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((_, rhs)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let mut parts = rhs.trim().split(['x', 'X']);
+        let (Some(w_s), Some(h_s)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if let (Ok(w), Ok(h)) = (w_s.trim().parse::<u32>(), h_s.trim().parse::<u32>())
+            && w >= 200
+            && h >= 200
+        {
+            if trimmed.to_lowercase().contains("override") {
+                override_sz = Some((w, h));
+            } else if physical.is_none() {
+                physical = Some((w, h));
+            }
+        }
+    }
+    override_sz.or(physical)
+}
+
+fn has_word_token(hay: &str, token: &str) -> bool {
+    hay.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+/// Classifies the connected Android hardware into `Phone`, `Tablet`, `Stb`, or `CarHeadUnit`
+/// using build characteristics, SoC/platform hints, model/codename heuristics, and display `sw600dp`.
+pub fn detect_device_form_factor(
+    props: &HashMap<String, String>,
+    os_flavor: OsFlavor,
+    brand: &str,
+    model: &str,
+    codename: &str,
+    product: &str,
+    screen_size: Option<(u32, u32)>,
+) -> DeviceFormFactor {
+    let characteristics = [
+        props
+            .get("ro.build.characteristics")
+            .map(|s| s.as_str())
+            .unwrap_or(""),
+        props
+            .get("ro.product.characteristics")
+            .map(|s| s.as_str())
+            .unwrap_or(""),
+    ]
+    .join(",")
+    .to_lowercase();
+
+    // 1. Car Head Unit takes highest priority
+    if os_flavor == OsFlavor::CarHeadUnit || characteristics.contains("automotive") {
+        return DeviceFormFactor::CarHeadUnit;
+    }
+
+    let manufacturer = props
+        .get("ro.product.manufacturer")
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let platform = props
+        .get("ro.board.platform")
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let hardware = props.get("ro.hardware").map(|s| s.as_str()).unwrap_or("");
+    let board = props
+        .get("ro.product.board")
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let display_id = props
+        .get("ro.build.display.id")
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let hdmi_type = props
+        .get("ro.hdmi.device_type")
+        .map(|s| s.trim())
+        .unwrap_or("");
+
+    let hay =
+        format!("{brand} {manufacturer} {model} {codename} {product} {display_id}").to_lowercase();
+    let hw_hay = format!("{platform} {hardware} {board}").to_lowercase();
+
+    // Check explicit tablet markers first so a tablet with an unusual SoC isn't mislabeled as STB.
+    let explicit_tablet = characteristics.contains("tablet")
+        || [
+            "tablet",
+            "redmi pad",
+            "xiaomi pad",
+            "mi pad",
+            "poco pad",
+            "galaxy tab",
+            "lenovo tab",
+            "matepad",
+            "mediapad",
+            "oneplus pad",
+            "oppo pad",
+            "vivo pad",
+            "realme pad",
+            "pixel tablet",
+            "honor pad",
+            "infinix xpad",
+            "megapad",
+            "2405crp",
+            "23043rp",
+            "23073rp",
+            "tangor",
+            "gts7",
+            "gts8",
+            "gts9",
+            "gts10",
+            "gta4",
+            "gta8",
+            "gta9",
+        ]
+        .iter()
+        .any(|k| hay.contains(k))
+        || [
+            "pad", "tab", "dizi", "ruan", "nabu", "elish", "enuma", "dagu", "pipa", "liuqin",
+            "yudi", "sheng", "yunluo", "xun", "flute",
+        ]
+        .iter()
+        .any(|tok| has_word_token(&hay, tok));
+
+    // 2. STB / Android TV Box (before DPI sw600dp check since 1080p TVs often report >= 600dp)
+    let is_stb_characteristic = has_word_token(&characteristics, "tv")
+        || has_word_token(&characteristics, "stb")
+        || characteristics.contains("leanback");
+    let is_stb_hdmi = !hdmi_type.is_empty() && !explicit_tablet;
+    let is_stb_model = [
+        "hg680",
+        "b860h",
+        "b760h",
+        "b866",
+        "zxh10",
+        "ax512",
+        "ax810",
+        "mibox",
+        "mi box",
+        "mi tv",
+        "mitv",
+        "chromecast",
+        "sabrina",
+        "boreal",
+        "firetv",
+        "androidtv",
+        "android tv",
+        "google tv",
+        "tvbox",
+        "tv box",
+        "set top",
+        "indihome",
+        "useetv",
+        "transvision",
+        "mecool",
+        "homatics",
+        "beelink",
+        "ugoos",
+        "tanix",
+        "vontar",
+        "nvidia shield",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+        || [
+            "stb", "x96", "x96max", "x96mini", "tx3", "tx6", "tx9", "h96", "t95", "mxq", "darcy",
+            "mdarcy", "foster", "onn", "p212", "p281", "q201", "u211", "franklin",
+        ]
+        .iter()
+        .any(|tok| has_word_token(&hay, tok));
+    let is_stb_soc = !explicit_tablet
+        && ([
+            "amlogic", "meson", "s905", "s912", "s922", "rk3229", "rk3318", "rk3328", "rk3528",
+            "h616", "h618", "h313",
+        ]
+        .iter()
+        .any(|k| hw_hay.contains(k))
+            || ["gxl", "gxm", "g12a", "g12b", "sm1", "sc2"]
+                .iter()
+                .any(|tok| has_word_token(&hw_hay, tok)));
+
+    if is_stb_characteristic || is_stb_hdmi || is_stb_model || is_stb_soc {
+        return DeviceFormFactor::Stb;
+    }
+
+    // 3. Tablet via explicit markers or Android standard smallest-width >= 580dp (sw600dp)
+    if explicit_tablet {
+        return DeviceFormFactor::Tablet;
+    }
+    let density: u32 = props
+        .get("ro.sf.lcd_density")
+        .or_else(|| props.get("qemu.sf.lcd_density"))
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    if let Some((w, h)) = screen_size
+        && density >= 100
+    {
+        let smallest_px = w.min(h) as u64;
+        let smallest_dp = (smallest_px * 160) / density as u64;
+        if smallest_dp >= 580 {
+            return DeviceFormFactor::Tablet;
+        }
+    }
+
+    // 4. Default: Smartphone
+    DeviceFormFactor::Phone
 }
 
 fn first_nonempty_prop<'a>(props: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
@@ -3095,5 +3492,126 @@ Current Device Policy Manager state:
             restore_res.success, restore_res.restored, restore_res.raw_output
         );
         assert!(restore_res.success && restore_res.restored);
+    }
+
+    #[test]
+    fn detects_car_head_unit_pioneer_fyt_and_ts10() {
+        let mut p1 = HashMap::new();
+        p1.insert("ro.product.model".into(), "DMH-AP6650BT".into());
+        p1.insert("ro.build.version.release".into(), "14".into());
+        let (fl1, disp1) = detect_os_flavor(&p1, "Pioneer", "20260101");
+        assert_eq!(fl1, OsFlavor::CarHeadUnit);
+        assert!(disp1.contains("Pioneer"));
+
+        let mut p2 = HashMap::new();
+        p2.insert("ro.build.fytmanufacturer".into(), "116".into());
+        p2.insert("ro.board.platform".into(), "ums512".into());
+        p2.insert("ro.build.version.release".into(), "14".into());
+        let (fl2, disp2) = detect_os_flavor(&p2, "alps", "FYT-UIS7862");
+        assert_eq!(fl2, OsFlavor::CarHeadUnit);
+        assert!(disp2.contains("FYT"));
+
+        let mut p3 = HashMap::new();
+        p3.insert("ro.product.model".into(), "TS10S_8_128".into());
+        p3.insert("ro.build.version.release".into(), "14".into());
+        let (fl3, disp3) = detect_os_flavor(&p3, "sprd", "TS10.2.2");
+        assert_eq!(fl3, OsFlavor::CarHeadUnit);
+        assert!(disp3.contains("Topway"));
+    }
+
+    #[test]
+    fn classifies_device_form_factors_accurately() {
+        // 1. Smartphone (Xiaomi 13T)
+        let mut phone_props = HashMap::new();
+        phone_props.insert("ro.build.characteristics".into(), "default".into());
+        phone_props.insert("ro.sf.lcd_density".into(), "480".into());
+        assert_eq!(
+            detect_device_form_factor(
+                &phone_props,
+                OsFlavor::HyperOS,
+                "Xiaomi",
+                "Xiaomi 13T",
+                "aristotle",
+                "aristotle_id",
+                Some((1220, 2712)),
+            ),
+            DeviceFormFactor::Phone
+        );
+
+        // 2. Tablet (Redmi Pad Pro - dizi / 2405CRPFDG)
+        let mut tab_props = HashMap::new();
+        tab_props.insert("ro.build.characteristics".into(), "tablet,nosdcard".into());
+        tab_props.insert("ro.sf.lcd_density".into(), "320".into());
+        assert_eq!(
+            detect_device_form_factor(
+                &tab_props,
+                OsFlavor::HyperOS,
+                "Redmi",
+                "2405CRPFDG",
+                "dizi",
+                "dizi_global",
+                Some((1600, 2560)),
+            ),
+            DeviceFormFactor::Tablet
+        );
+
+        // 2b. Generic tablet detected solely via sw600dp screen geometry
+        let mut dpi_tab_props = HashMap::new();
+        dpi_tab_props.insert("ro.sf.lcd_density".into(), "240".into());
+        assert_eq!(
+            detect_device_form_factor(
+                &dpi_tab_props,
+                OsFlavor::StockAndroid,
+                "Generic",
+                "M10",
+                "tb125",
+                "tb125_row",
+                Some((1200, 2000)),
+            ),
+            DeviceFormFactor::Tablet
+        );
+
+        // 3. STB (FiberHome HG680-P Amlogic S905X + 1080p HDMI output)
+        let mut stb_props = HashMap::new();
+        stb_props.insert("ro.board.platform".into(), "gxl".into());
+        stb_props.insert("ro.sf.lcd_density".into(), "240".into());
+        assert_eq!(
+            detect_device_form_factor(
+                &stb_props,
+                OsFlavor::Other,
+                "FiberHome",
+                "HG680-P",
+                "p212",
+                "HG680P",
+                Some((1920, 1080)),
+            ),
+            DeviceFormFactor::Stb
+        );
+
+        // 4. Car Head Unit (Pioneer Android 14)
+        let mut hu_props = HashMap::new();
+        hu_props.insert("ro.sf.lcd_density".into(), "160".into());
+        assert_eq!(
+            detect_device_form_factor(
+                &hu_props,
+                OsFlavor::CarHeadUnit,
+                "Pioneer",
+                "DMH-AP6650BT",
+                "pioneer_hu",
+                "pioneer_car",
+                Some((1280, 720)),
+            ),
+            DeviceFormFactor::CarHeadUnit
+        );
+
+        // 5. wm size parser prefers Override size if present
+        assert_eq!(
+            parse_wm_size("Physical size: 1600x2560\n"),
+            Some((1600, 2560))
+        );
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600\n"),
+            Some((720, 1600))
+        );
     }
 }
