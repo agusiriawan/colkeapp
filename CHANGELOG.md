@@ -2,6 +2,22 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.7.2] - 2026-12-31
+
+### Added
+- **Direktori Perangkat Didukung Live (`Didukung` / `Supported` Tab — `src/supported_devices.rs`, `src/ui/supported_devices_view.rs`)**:
+  - Katalog interaktif perangkat yang didukung oleh ColkeApp — dikelompokkan rapi berdasarkan **Merek & Tipe / Model** untuk **HP Android, Tablet, STB / Android TV, dan Car Head Unit**.
+  - Menampilkan badge terverifikasi untuk aktivitas nyata (**`✓ Debloat`**, **`✓ Tools`**, **`✓ Flash`** beserta jumlah sesi sukses), 4 kartu KPI ringkas, filter tipe perangkat, filter aktivitas, pencarian instan, dan chip lompat-cepat per merek.
+  - Terhubung langsung secara live ke **Metri (`/api/v1/android/supported-devices`)** dengan cache offline otomatis dan katalog bawaan terkurasi.
+- **Telemetri Form-Factor Akurat & Aktivitas Flash (`src/telemetry.rs`, `src/app.rs`)**:
+  - Snapshot telemetri anonim kini melaporkan tipe perangkat akurat (`android_phone`, `android_tablet`, `android_stb`, `car_head_unit`) serta mencatat sesi **STB Flash** (non-dry-run) agar direktori perangkat teruji di Metri dan ColkeApp selalu mutakhir.
+
+### Fixed
+- **Guard Transient `Can't find service: package` (`src/telemetry.rs`, `src/app.rs`, Metri Issues `#4` & `#11`)**:
+  - Saat perangkat masih booting atau layar terkunci sehingga service `package` belum siap, ColkeApp menampilkan toast ramah untuk membuka kunci layar lalu klik Pindai Ulang — bukan memicu error scan palsu atau status `Unsupported`.
+- **Idempotent Uninstall saat Paket Sudah Tidak Terpasang di User 0 (`src/adb.rs`, Metri Issue `#16`)**:
+  - Menangani `Failure [not installed for 0]` pada `pm uninstall --user 0` sebagai sukses idempoten tanpa mencatat kegagalan palsu.
+
 ## [1.7.1] - 2026-12-30
 
 ### Added

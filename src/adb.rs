@@ -1204,6 +1204,27 @@ impl AdbClient {
                     }
                 };
 
+                // Idempotent success when `pm uninstall --user 0` reports the package is already
+                // absent for User 0 (e.g. previously uninstalled between scans — Metri Issue #16).
+                if !ok
+                    && action == DebloatAction::UninstallUser0
+                    && is_package_unknown_error(&trimmed)
+                {
+                    return ActionResultRecord {
+                        package_name: entry.package_name.clone(),
+                        label,
+                        action,
+                        success: true,
+                        raw_output: format!(
+                            "Sudah tidak terpasang di User 0 (already absent): {trimmed}"
+                        ),
+                        is_system: entry.is_system,
+                        restored: false,
+                        backup_apk_dir,
+                        size_bytes: entry.apk_size_bytes,
+                    };
+                }
+
                 // Automatic 3-tier safe fallback for OEM-protected packages:
                 // 1) Non-system preloads (`com.preff.kb.xm` on HyperOS): try `pm uninstall -k`
                 // 2) System stubs (`com.miui.android.fashiongallery`, `com.nearme.gamecenter`): try `pm disable-user`

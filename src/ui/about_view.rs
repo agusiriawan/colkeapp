@@ -1,4 +1,4 @@
-use crate::app::{AboutSubTab, ColkeApp};
+use crate::app::{AboutSubTab, ActiveTab, ColkeApp};
 use crate::i18n::{Language, tr};
 use crate::models::format_epoch_date;
 use crate::network::APP_VERSION;
@@ -153,6 +153,32 @@ struct ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
+    ChangelogRelease {
+        version: "v1.7.2",
+        date: "2026-12-31",
+        headline_id: "Direktori Perangkat Didukung Live (HP, Tablet, STB & Car HU) + Fix Scan Service & Idempotent Debloat",
+        headline_en: "Live Supported Devices Directory (Phone, Tablet, STB & Car HU) + Scan Service & Idempotent Debloat Fixes",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Menu `Didukung / Supported` (Direktori Perangkat Teruji Live)**: daftar perangkat yang didukung by **Merek & Tipe** lintas **HP Android, Tablet, STB / Android TV, dan Car Head Unit**, lengkap dengan badge **`✓ Debloat`**, **`✓ Tools`**, **`✓ Flash`**, 4 kartu KPI, filter interaktif, pencarian instan, dan sinkronisasi live dari Metri (dengan cache offline).",
+                text_en: "**`Supported` Tab (Live Verified Devices Directory)**: interactive catalog grouped by **Brand & Model** across **Smartphones, Tablets, STB / Android TV, and Car Head Units** with **`✓ Debloat`**, **`✓ Tools`**, and **`✓ Flash`** verified badges, 4 KPI cards, instant search, and live Metri sync with offline cache.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Deteksi Tipe Perangkat & Pelacakan Flash Akurat**: telemetri anonim kini membedakan `HP`, `Tablet`, `STB`, dan `Car Head Unit` secara akurat serta mencatat sesi Flash STB agar direktori perangkat teruji terus berkembang otomatis.",
+                text_en: "**Accurate Form-Factor & Flash Telemetry**: anonymous diagnostics now accurately distinguish `Phone`, `Tablet`, `STB`, and `Car Head Unit` devices and record completed STB Flash runs so the verified device catalog stays fresh automatically.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "Perbaikan 3 issue telemetri live: guard ramah untuk kondisi transient `Can't find service: package` saat perangkat baru booting/terkunci (mencegah false error scan & `Unsupported`), serta penanganan idempoten saat paket sudah tidak terpasang di `User 0`.",
+                text_en: "Resolved 3 live telemetry issues: graceful transient handling for `Can't find service: package` when a device is still booting/locked (eliminating false scan failures & `Unsupported` verdicts), plus idempotent handling when a package is already absent on `User 0`.",
+            },
+        ],
+    },
     ChangelogRelease {
         version: "v1.7.1",
         date: "2026-12-30",
@@ -716,7 +742,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             AboutSubTab::SupportedDevices,
             format!(
                 "{} ({})",
-                tr(lang, "Supported Devices", "Supported Devices"),
+                tr(lang, "Kunci & Preset OEM", "OEM Locks & Tiers"),
                 SUPPORTED_BRANDS.len()
             ),
         );
@@ -1173,6 +1199,53 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
 }
 
 fn render_supported_devices(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: Language) {
+    // Quick banner jumping straight into the Live Metri Supported Devices Directory
+    card_frame(c).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Direktori Perangkat Teruji Live (By Merek & Tipe)",
+                        "Live Verified Devices Directory (By Brand & Model)",
+                    ))
+                    .size(13.5)
+                    .strong()
+                    .color(c.text),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} {} • {} {} • HP, Tablet, STB & Car Head Unit (Debloat / Tools / Flash)",
+                        app.supported_devices.summary.total_models,
+                        tr(lang, "model terverifikasi", "verified models"),
+                        app.supported_devices.summary.total_brands,
+                        tr(lang, "merek", "brands"),
+                    ))
+                    .size(11.5)
+                    .color(c.muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(
+                    ui,
+                    c,
+                    tr(
+                        lang,
+                        "Buka Direktori Perangkat →",
+                        "Open Device Directory →",
+                    ),
+                    true,
+                    c.accent_btn,
+                )
+                .clicked()
+                {
+                    app.active_tab = ActiveTab::SupportedDevices;
+                }
+            });
+        });
+    });
+    ui.add_space(10.0);
+
     // Requirement KPI Strip
     ui.columns(3, |cols| {
         kpi_card(

@@ -31,6 +31,10 @@ pub fn uad_cache_path() -> PathBuf {
     history_dir().join("uad_lists.json")
 }
 
+pub fn supported_devices_cache_path() -> PathBuf {
+    history_dir().join("supported_devices_cache.json")
+}
+
 pub fn apk_backups_dir() -> PathBuf {
     history_dir().join("apk_backups")
 }

@@ -9,6 +9,7 @@ pub mod perf_views;
 pub mod phone_stage;
 pub mod presets_view;
 pub mod stb_view;
+pub mod supported_devices_view;
 pub mod tools_view;
 pub mod wizard_bar;
 

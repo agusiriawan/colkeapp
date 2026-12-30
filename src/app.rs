@@ -29,6 +29,9 @@ use crate::stb_flasher::{
     StbFlashReport, StbServerStack,
 };
 use crate::stb_ssh::{self, LanSshHost, StbLiveTelemetry, StbSshConfig, StbSshTaskResult};
+use crate::supported_devices::{
+    self, DeviceClassFilter, SupportedDevicesCatalog, VerifiedActivityFilter,
+};
 use crate::telemetry::{
     self, DeviceTelemetrySnapshot, TelemetryIngestReceipt, TelemetryReportBuilder,
     classify_action_failure, ensure_install_id,
@@ -36,7 +39,8 @@ use crate::telemetry::{
 use crate::ui::{
     ThemeColors, ToolIconKind, about_view, apply_pro_theme, badge, brand_emblem, device_view,
     experimental_view, help_view, history_view, kpi_card, kpi_view, packages_view, paint_mini_icon,
-    phone_stage, presets_view, primary_button, status_dot, tool_icon, tools_view, wizard_bar,
+    phone_stage, presets_view, primary_button, status_dot, supported_devices_view, tool_icon,
+    tools_view, wizard_bar,
 };
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
@@ -55,6 +59,7 @@ pub enum ActiveTab {
     History,
     Tools,
     Experimental,
+    SupportedDevices,
     Help,
     About,
 }
@@ -701,6 +706,7 @@ enum WorkerEvent {
     StbSshTelemetryDone(Result<Box<StbLiveTelemetry>, String>),
     StbSshLogLine(String),
     StbSshTaskDone(Result<StbSshTaskResult, String>),
+    SupportedDevicesLoaded(Result<Box<SupportedDevicesCatalog>, String>, bool),
     LogLine(String),
 }
 
@@ -849,6 +855,16 @@ pub struct ColkeApp {
     pub stb_emmc_board_id_input: String,
     pub stb_ssh_logs: Vec<String>,
     pub stb_last_ssh_result: Option<StbSshTaskResult>,
+
+    // Supported Devices Directory (Live Metri + offline curated catalog)
+    pub supported_devices: SupportedDevicesCatalog,
+    pub supported_devices_busy: bool,
+    pub supported_devices_sync_started: bool,
+    pub supported_devices_error: Option<String>,
+    pub supported_class_filter: DeviceClassFilter,
+    pub supported_activity_filter: VerifiedActivityFilter,
+    pub supported_brand_filter: String,
+    pub supported_devices_search: String,
 
     // About & Info + Auto-Update / Force-Update state
     pub about_subtab: AboutSubTab,
@@ -1034,6 +1050,14 @@ impl ColkeApp {
             stb_emmc_board_id_input: "105".to_string(),
             stb_ssh_logs: Vec::new(),
             stb_last_ssh_result: None,
+            supported_devices: supported_devices::load_initial_catalog(),
+            supported_devices_busy: false,
+            supported_devices_sync_started: false,
+            supported_devices_error: None,
+            supported_class_filter: DeviceClassFilter::All,
+            supported_activity_filter: VerifiedActivityFilter::All,
+            supported_brand_filter: String::new(),
+            supported_devices_search: String::new(),
             about_subtab: AboutSubTab::AboutAndCredits,
             supported_search_query: String::new(),
             update_check_status: None,
@@ -3060,6 +3084,7 @@ impl ColkeApp {
                         }
                     }
 
+                    let mut package_scan_transient_err = false;
                     match packages {
                         Ok(list) => {
                             self.log(format!("Scan finished: {} packages indexed.", list.len()));
@@ -3073,6 +3098,7 @@ impl ColkeApp {
                             self.packages.clear();
                             self.log(format!("Package scan error: {e}"));
                             if telemetry::is_adb_disconnect_error(&e) {
+                                package_scan_transient_err = true;
                                 self.emit_telemetry(TelemetryReportBuilder {
                                     event_type: "diagnostic",
                                     severity: "info",
@@ -3090,6 +3116,29 @@ impl ColkeApp {
                                         self.settings.language,
                                         "Koneksi USB/Wi-Fi terputus saat memindai paket — sambungkan ulang kabel lalu klik Rescan.",
                                         "USB/Wi-Fi connection dropped during package scan — reconnect cable and click Rescan.",
+                                    )
+                                    .to_string(),
+                                    c.amber,
+                                ));
+                            } else if telemetry::is_adb_service_unavailable_error(&e) {
+                                package_scan_transient_err = true;
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: "info",
+                                    category: "adb",
+                                    error_code: "ADB_SERVICE_UNAVAILABLE".into(),
+                                    title: "Android package service temporarily unavailable (booting/locked)".into(),
+                                    message: e,
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["adb".into(), "scan".into(), "booting".into()],
+                                    payload: None,
+                                });
+                                self.toast = Some((
+                                    tr(
+                                        self.settings.language,
+                                        "Layanan paket Android masih booting atau layar terkunci — buka kunci layar lalu klik Pindai Ulang.",
+                                        "Android package service is still starting or screen is locked — unlock the device and click Rescan.",
                                     )
                                     .to_string(),
                                     c.amber,
@@ -3113,7 +3162,9 @@ impl ColkeApp {
                     }
 
                     // Report one deduplicated device compatibility diagnostic per device/status per session
-                    if let Some(info) = self.active_device_info.clone() {
+                    if !package_scan_transient_err
+                        && let Some(info) = self.active_device_info.clone()
+                    {
                         let dedup_key = format!(
                             "dev:{}:{}:{:?}:{:?}",
                             info.brand, info.model, info.connection_state, info.compatibility
@@ -4106,6 +4157,58 @@ impl ColkeApp {
                                 c.green,
                             ));
                             self.stb_confirm_disk_input.clear();
+                            if !rep.dry_run {
+                                let selected = self.selected_stb_profile();
+                                let (brand, model_name, codename, os_name) =
+                                    if let Some(ref p) = selected {
+                                        (
+                                            p.brand.clone(),
+                                            p.device_name.clone(),
+                                            p.codename.clone(),
+                                            p.distro_label.clone(),
+                                        )
+                                    } else {
+                                        (
+                                            "STB".to_string(),
+                                            "Armbian STB".to_string(),
+                                            self.stb_selected_key
+                                                .split("::")
+                                                .next()
+                                                .unwrap_or("stb")
+                                                .to_string(),
+                                            "Armbian Linux".to_string(),
+                                        )
+                                    };
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "feature",
+                                    severity: "info",
+                                    category: "flash",
+                                    error_code: String::new(),
+                                    title: format!("STB Armbian Flash completed ({model_name})"),
+                                    message: format!(
+                                        "Flashed {} ({} bytes), dtb_patched={}, uboot_patched={}",
+                                        model_name,
+                                        rep.image_bytes_written,
+                                        rep.dtb_patched.is_some(),
+                                        rep.uboot_patched.is_some()
+                                    ),
+                                    stack_trace: String::new(),
+                                    device: Some(DeviceTelemetrySnapshot {
+                                        device_type: "android_stb".to_string(),
+                                        brand,
+                                        model: model_name,
+                                        codename,
+                                        os: os_name,
+                                        os_version: "Armbian / Debian".to_string(),
+                                    }),
+                                    tags: vec!["stb".into(), "flash".into(), "armbian".into()],
+                                    payload: Some(json!({
+                                        "bytes_written": rep.image_bytes_written,
+                                        "dtb_patched": rep.dtb_patched.is_some(),
+                                        "uboot_patched": rep.uboot_patched.is_some(),
+                                    })),
+                                });
+                            }
                             self.stb_last_flash_report = Some(rep);
                         }
                         Err(e) => {
@@ -4214,6 +4317,44 @@ impl ColkeApp {
                             self.log(format!("STB SSH task error: {e}"));
                             self.stb_ssh_logs.push(format!("[ERROR] {e}"));
                             self.toast = Some((e, c.red));
+                        }
+                    }
+                }
+                WorkerEvent::SupportedDevicesLoaded(res, silent) => {
+                    self.supported_devices_busy = false;
+                    match res {
+                        Ok(cat_box) => {
+                            let cat = *cat_box;
+                            let count = cat.summary.total_models;
+                            let brands = cat.summary.total_brands;
+                            self.log(format!(
+                                "Synced live supported devices from Metri: {count} models across {brands} brands."
+                            ));
+                            self.supported_devices = cat;
+                            self.supported_devices_error = None;
+                            if !silent {
+                                let lang = self.settings.language;
+                                self.toast = Some((
+                                    format!(
+                                        "{} ({count} {}, {brands} {})",
+                                        tr(
+                                            lang,
+                                            "Direktori perangkat tersinkron dari Metri",
+                                            "Device directory synced from Metri"
+                                        ),
+                                        tr(lang, "model", "models"),
+                                        tr(lang, "merek", "brands"),
+                                    ),
+                                    c.green,
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            self.log(format!("Supported devices Metri sync skipped/failed: {e}"));
+                            if !silent {
+                                self.supported_devices_error = Some(e.clone());
+                                self.toast = Some((e, c.amber));
+                            }
                         }
                     }
                 }
@@ -4342,6 +4483,22 @@ impl ColkeApp {
         thread::spawn(move || {
             let res = stb_flasher::fetch_metri_stb_catalog().map(Box::new);
             let _ = tx.send(WorkerEvent::StbCatalogLoaded(res));
+        });
+    }
+
+    pub fn trigger_sync_supported_devices(&mut self, silent: bool) {
+        if self.supported_devices_busy {
+            return;
+        }
+        self.supported_devices_busy = true;
+        self.supported_devices_sync_started = true;
+        if !silent {
+            self.supported_devices_error = None;
+        }
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = supported_devices::fetch_metri_supported_devices().map(Box::new);
+            let _ = tx.send(WorkerEvent::SupportedDevicesLoaded(res, silent));
         });
     }
 
@@ -7192,6 +7349,14 @@ impl eframe::App for ColkeApp {
                         ui,
                         &c,
                         &mut self.active_tab,
+                        ActiveTab::SupportedDevices,
+                        tr(lang, "Didukung", "Supported"),
+                        None,
+                    );
+                    top_nav_item(
+                        ui,
+                        &c,
+                        &mut self.active_tab,
                         ActiveTab::Help,
                         tr(lang, "Panduan", "Guide"),
                         None,
@@ -7719,6 +7884,7 @@ impl eframe::App for ColkeApp {
                         experimental_view::render(self, ui)
                     }
                     ActiveTab::Experimental => device_view::render(self, ui),
+                    ActiveTab::SupportedDevices => supported_devices_view::render(self, ui),
                     ActiveTab::Help => help_view::render(self, ui),
                     ActiveTab::About => about_view::render(self, ui),
                 }

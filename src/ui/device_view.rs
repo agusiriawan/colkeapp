@@ -759,6 +759,21 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                         if ui.button("Wi-Fi ADB").clicked() {
                             app.show_wireless_modal = true;
                         }
+                        if ui
+                            .button(tr(
+                                lang,
+                                "Perangkat Didukung",
+                                "Supported Devices",
+                            ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Lihat daftar HP, Tablet, STB & Car Head Unit yang teruji Debloat, Tools & Flash",
+                                "Browse verified Phones, Tablets, STBs & Car Head Units (Debloat, Tools & Flash)",
+                            ))
+                            .clicked()
+                        {
+                            app.active_tab = ActiveTab::SupportedDevices;
+                        }
                         if app.adb_version_text.starts_with("Error:")
                             && primary_button(
                                 ui,

@@ -10,6 +10,7 @@ mod presets;
 mod remote;
 mod stb_flasher;
 mod stb_ssh;
+mod supported_devices;
 mod telemetry;
 mod ui;
 

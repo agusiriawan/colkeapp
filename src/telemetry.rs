@@ -198,8 +198,14 @@ impl DeviceTelemetrySnapshot {
         } else {
             String::new()
         };
+        let device_type = match info.form_factor {
+            crate::models::DeviceFormFactor::Phone => "android_phone",
+            crate::models::DeviceFormFactor::Tablet => "android_tablet",
+            crate::models::DeviceFormFactor::Stb => "android_stb",
+            crate::models::DeviceFormFactor::CarHeadUnit => "car_head_unit",
+        };
         Self {
-            device_type: "android_phone".to_string(),
+            device_type: device_type.to_string(),
             brand: clip_chars(info.brand.trim(), 64),
             model: clip_chars(info.model.trim(), 96),
             codename: clip_chars(info.device_codename.trim(), 64),
@@ -662,6 +668,16 @@ pub fn is_adb_disconnect_error(err: &str) -> bool {
         || (lower.contains("adb") && lower.contains("closed"))
 }
 
+/// Detects transient Android `package` binder service unavailability while a device is
+/// still booting, locked after reboot, or recovering its ADB shell (`cmd: Can't find service: package`).
+pub fn is_adb_service_unavailable_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("can't find service: package")
+        || lower.contains("cannot find service: package")
+        || lower.contains("service package does not exist")
+        || lower.contains("cmd: can't find service")
+}
+
 /// Classifies a package debloat/disable/restore failure into a stable
 /// `(error_code, generic_title)` pair so Metri groups identical root causes cleanly.
 pub fn classify_action_failure(
@@ -1067,6 +1083,55 @@ mod tests {
         assert!(!is_adb_disconnect_error(
             "java.lang.SecurityException: Shell does not have permission to access user 150"
         ));
+        assert!(is_adb_service_unavailable_error(
+            "cmd: Can't find service: package"
+        ));
+        assert!(is_adb_service_unavailable_error(
+            "Error: service package does not exist"
+        ));
+        assert!(!is_adb_service_unavailable_error(
+            "Failure [DELETE_FAILED_INTERNAL_ERROR]"
+        ));
+    }
+
+    #[test]
+    fn device_snapshot_emits_accurate_form_factor_types() {
+        let mk = |ff: crate::models::DeviceFormFactor| {
+            let info = DeviceInfo {
+                serial: "SER".into(),
+                connection_state: AdbConnectionState::Device,
+                manufacturer: "Brand".into(),
+                brand: "Brand".into(),
+                model: "Model".into(),
+                device_codename: "code".into(),
+                product_name: "prod".into(),
+                android_version: "14".into(),
+                sdk_int: 34,
+                build_incremental: "1".into(),
+                os_flavor: OsFlavor::Other,
+                os_display: "Android 14".into(),
+                form_factor: ff,
+                screen_size: None,
+                bootloader_state: "locked".into(),
+                users: vec![],
+                storage: None,
+                mdm_detected: false,
+                can_restore_existing: true,
+                compatibility: CompatibilityStatus::Supported,
+                checks: vec![],
+            };
+            DeviceTelemetrySnapshot::from_device_info(&info).device_type
+        };
+        assert_eq!(mk(crate::models::DeviceFormFactor::Phone), "android_phone");
+        assert_eq!(
+            mk(crate::models::DeviceFormFactor::Tablet),
+            "android_tablet"
+        );
+        assert_eq!(mk(crate::models::DeviceFormFactor::Stb), "android_stb");
+        assert_eq!(
+            mk(crate::models::DeviceFormFactor::CarHeadUnit),
+            "car_head_unit"
+        );
     }
 
     #[test]
