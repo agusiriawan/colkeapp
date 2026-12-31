@@ -154,6 +154,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.7.3",
+        date: "2026-12-31",
+        headline_id: "Wireless ADB QR Code + Auto-Connect, Fix Frame Device Lintas OS, Deteksi Wi-Fi mDNS & Fix Samsung One UI",
+        headline_en: "Wireless ADB QR Code + Auto-Connect, Cross-OS Device Stage Fix, mDNS Wi-Fi Detection & Samsung One UI Fixes",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Wireless ADB QR Code Pairing + Auto-Connect**: scan QR langsung dari *Wireless Debugging → Pair device with QR code* (Android 11–16 / HyperOS) — ColkeApp otomatis pairing via mDNS lalu menyambungkan ke port Wireless Debugging tanpa mengetik IP/Port, dilengkapi tombol 1-klik **`USB → Wi-Fi (5555)`** saat router memblokir mDNS.",
+                text_en: "**Wireless ADB QR Code Pairing + Auto-Connect**: scan a crisp QR directly from *Wireless Debugging → Pair device with QR code* (Android 11–16 / HyperOS) — ColkeApp auto-pairs over mDNS and connects automatically, plus a 1-click **`USB → Wi-Fi (5555)`** switcher when routers block mDNS.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "**Fix Frame Device Terpotong (macOS, Windows & Linux)** & **Deteksi Wi-Fi mDNS**: mengunci lebar panel kiri dengan `.truncate()`, label serial ringkas, dan scroll vertikal agar seluruh 4 frame perangkat (**HP, Tablet, STB, Car HU**) tetap utuh di berbagai resolusi/DPI, serta mengenali serial `_adb-tls-connect._tcp` sebagai **`WI-FI CONNECTED` / `WI-FI ADB`**.",
+                text_en: "**Fixed Clipped Device Stage (macOS, Windows & Linux)** & **mDNS Wi-Fi Detection**: strictly bounded left-panel widths with `.truncate()`, compact serial labels, and vertical scroll keep all 4 device frames (**Phone, Tablet, STB, Car HU**) centered across OS DPI scales, and `_adb-tls-connect._tcp` connections now properly display **`WI-FI CONNECTED` / `WI-FI ADB`**.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "Perbaikan filter preset **1-Click Smart Clean** (tidak lagi menyarankan preset Car Head Unit/STB pada Smartphone), penggantian glyph tombol tutup `×`, serta perbaikan 2 issue Samsung One UI (`pm` probe fallback di Android 10/11 & Soft-Freeze otomatis untuk `Shell cannot change component state`).",
+                text_en: "Fixed **1-Click Smart Clean** preset matching (excluding Car Head Unit/STB presets on Phones/Tablets), replaced missing close-button glyph with `×`, and resolved 2 Samsung One UI telemetry issues (Android 10/11 `pm` probe fallback & automatic Soft-Freeze for `Shell cannot change component state`).",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.7.2",
         date: "2026-12-31",
         headline_id: "Direktori Perangkat Didukung Live (HP, Tablet, STB & Car HU) + Fix Scan Service & Idempotent Debloat",
@@ -1303,7 +1329,7 @@ fn render_supported_devices(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                 .desired_width(290.0)
                 .hint_text("Xiaomi, HyperOS, Infinix, Samsung, Vivo..."),
         );
-        if !app.supported_search_query.is_empty() && ui.small_button("✕").clicked() {
+        if !app.supported_search_query.is_empty() && ui.small_button("×").clicked() {
             app.supported_search_query.clear();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

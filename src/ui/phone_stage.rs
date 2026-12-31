@@ -12,12 +12,14 @@
 
 use crate::app::{ColkeApp, PhoneStageMode, SetupBrand};
 use crate::i18n::{Language, tr};
-use crate::models::{AdbConnectionState, CompatibilityStatus, DeviceFormFactor};
+use crate::models::{
+    AdbConnectionState, CompatibilityStatus, DeviceFormFactor, is_wireless_serial,
+};
 use crate::remote::{TouchFeedback, map_screen_point};
 use crate::ui::{ThemeColors, badge, compat_colors, primary_button, status_dot};
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Margin, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Margin, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use std::time::{Duration, Instant};
 
@@ -55,7 +57,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
     let is_wireless = app
         .active_device_info
         .as_ref()
-        .is_some_and(|d| d.serial.contains(':'));
+        .is_some_and(|d| is_wireless_serial(&d.serial));
     let adb_missing = app.adb_version_text.starts_with("Error:");
 
     // Resolve active hardware form factor: detected device when present, else selected Standby preset.
@@ -79,10 +81,19 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
         ui.ctx().request_repaint_after(Duration::from_millis(80));
     }
 
-    ui.vertical_centered(|ui| {
-        // 1. Multi-device compact selector (when 1+ devices detected)
-        if !app.devices.is_empty() {
-            ui.horizontal(|ui| {
+    // Capture the exact inner width of the left panel BEFORE rendering any child widget
+    // (critical on macOS/Windows/Linux so long mDNS device names or wider system fonts
+    // can never expand the horizontal layout and clip the hardware frame).
+    let panel_w = ui.available_width().clamp(210.0, 296.0);
+
+    // 1. Multi-device compact selector (strictly bounded to panel_w with `.truncate()`)
+    if !app.devices.is_empty() {
+        let mut changed_serial = None;
+        ui.allocate_ui_with_layout(
+            Vec2::new(panel_w, 26.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(panel_w);
                 let dot_col = if connected_authorized {
                     c.green
                 } else if is_unauthorized {
@@ -92,19 +103,22 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 };
                 status_dot(ui, dot_col, 3.2);
 
-                let selected_text = app
+                let selected_dev = app
                     .selected_serial
                     .as_deref()
-                    .and_then(|s| app.devices.iter().find(|d| d.serial == s))
-                    .map(|d| d.display_name())
+                    .and_then(|s| app.devices.iter().find(|d| d.serial == s));
+                let selected_text = selected_dev
+                    .map(|d| d.stage_dropdown_label())
                     .unwrap_or_else(|| {
                         tr(lang, "Pilih perangkat...", "Select device...").to_string()
                     });
+                let full_tip = selected_dev.map(|d| d.display_name()).unwrap_or_default();
 
-                let mut changed_serial = None;
-                egui::ComboBox::from_id_salt("stage_device_selector")
-                    .width((ui.available_width() - 24.0).max(160.0))
-                    .selected_text(RichText::new(selected_text).size(11.5))
+                let combo_w = (panel_w - 22.0).max(150.0);
+                let combo_resp = egui::ComboBox::from_id_salt("stage_device_selector")
+                    .width(combo_w)
+                    .truncate()
+                    .selected_text(RichText::new(selected_text).size(11.3))
                     .show_ui(ui, |ui| {
                         for dev in &app.devices {
                             let sel = app.selected_serial.as_deref() == Some(&dev.serial);
@@ -112,130 +126,197 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                 changed_serial = Some(dev.serial.clone());
                             }
                         }
-                    });
-                if let Some(new_ser) = changed_serial {
-                    app.remote.stop();
-                    app.selected_serial = Some(new_ser);
-                    app.wizard_focused_step = None;
-                    app.trigger_full_refresh();
+                    })
+                    .response;
+                if !full_tip.is_empty() {
+                    combo_resp.on_hover_text(full_tip);
+                }
+            },
+        );
+        if let Some(new_ser) = changed_serial {
+            app.remote.stop();
+            app.selected_serial = Some(new_ser);
+            app.wizard_focused_step = None;
+            app.trigger_full_refresh();
+        }
+        ui.add_space(6.0);
+    }
+
+    // 2. Mode switcher pill bar (bounded strictly inside panel_w)
+    if connected_authorized {
+        ui.allocate_ui_with_layout(
+            Vec2::new(panel_w, 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(panel_w);
+                render_mode_switcher(app, ui, &c, lang, form_factor);
+            },
+        );
+        ui.add_space(8.0);
+    } else {
+        ui.add_space(10.0);
+    }
+
+    // 3. Adaptive Hardware Chassis inside a width-locked vertical ScrollArea so neither
+    // horizontal clipping (long labels / DPI) nor vertical clipping (768p Windows/Linux) can occur.
+    let avail_h = ui.available_height();
+    let in_live_remote = connected_authorized && app.phone_stage_mode == PhoneStageMode::LiveRemote;
+    let live_portrait = in_live_remote
+        && app.remote.device_width > 0
+        && app.remote.device_height > app.remote.device_width;
+
+    ScrollArea::vertical()
+        .id_salt("phone_stage_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(panel_w);
+            ui.set_max_width(panel_w);
+            ui.vertical_centered(|ui| {
+                ui.set_width(panel_w);
+                ui.set_max_width(panel_w);
+
+                let chassis_size = compute_stage_chassis_size(
+                    form_factor,
+                    panel_w,
+                    avail_h,
+                    in_live_remote,
+                    live_portrait,
+                );
+
+                let stage = match form_factor {
+                    DeviceFormFactor::Phone => paint_phone_chassis(ui, &c, chassis_size),
+                    DeviceFormFactor::Tablet => {
+                        if !live_portrait {
+                            ui.add_space(if in_live_remote { 6.0 } else { 14.0 });
+                        }
+                        paint_tablet_chassis(ui, &c, chassis_size, live_portrait)
+                    }
+                    DeviceFormFactor::CarHeadUnit => {
+                        ui.add_space(if in_live_remote { 8.0 } else { 18.0 });
+                        paint_car_head_unit_chassis(ui, &c, chassis_size)
+                    }
+                    DeviceFormFactor::Stb => {
+                        ui.add_space(if in_live_remote { 4.0 } else { 10.0 });
+                        let stb_label = app
+                            .active_device_info
+                            .as_ref()
+                            .map(|d| {
+                                let m = d.model.trim();
+                                if m.is_empty() {
+                                    "ANDROID TV BOX".to_string()
+                                } else {
+                                    m.chars().take(14).collect::<String>().to_uppercase()
+                                }
+                            })
+                            .unwrap_or_else(|| "STB · ARMBIAN".to_string());
+                        let led_col = if connected_authorized {
+                            Color32::from_rgb(76, 214, 150)
+                        } else {
+                            Color32::from_rgb(232, 162, 54)
+                        };
+                        paint_stb_tv_chassis(ui, &c, chassis_size, &stb_label, led_col)
+                    }
+                };
+
+                // Interactive capacitive touch strip on Car Head Unit chassis
+                if !stage.hu_touch_keys.is_empty() {
+                    handle_hu_capacitive_strip(app, ui, &stage.hu_touch_keys, connected_authorized);
+                }
+
+                // 4. Screen Content + Cable / Wi-Fi / Live Remote Controls Dock
+                if in_live_remote {
+                    render_live_remote_screen(app, ui, &c, lang, &stage, form_factor);
+                    ui.add_space(8.0);
+                    render_remote_controls_dock(app, ui, &c, lang, form_factor);
+                } else if connected_authorized {
+                    render_connected_info_screen(app, ui, &c, lang, stage.screen_rect, form_factor);
+                    if is_wireless {
+                        paint_wireless_indicator(ui, &c, stage.chassis_rect, form_factor);
+                    } else {
+                        paint_usb_cable(ui, &c, stage.port_center, CableState::Connected);
+                    }
+                    if form_factor.is_landscape_preferred() {
+                        ui.add_space(6.0);
+                        render_hardware_identity_card(app, ui, &c, lang, form_factor);
+                    }
+                } else if is_unauthorized {
+                    render_unauthorized_screen(ui, lang, stage.screen_rect, form_factor);
+                    paint_usb_cable(ui, &c, stage.port_center, CableState::Unauthorized);
+                    if form_factor.is_landscape_preferred() {
+                        ui.add_space(6.0);
+                        render_hardware_identity_card(app, ui, &c, lang, form_factor);
+                    }
+                } else {
+                    let brand = app.setup_brand;
+                    let action = render_standby_screen(
+                        ui,
+                        lang,
+                        stage.screen_rect,
+                        brand,
+                        form_factor,
+                        adb_missing,
+                    );
+                    if let Some(act) = action {
+                        match act {
+                            StandbyScreenAction::DownloadAdb => app.trigger_download_adb(),
+                            StandbyScreenAction::OpenUsbGuide => app.show_usb_guide_modal = true,
+                            StandbyScreenAction::Rescan => app.trigger_full_refresh(),
+                        }
+                    }
+                    paint_usb_cable(ui, &c, stage.port_center, CableState::Waiting);
+                    if form_factor.is_landscape_preferred() {
+                        ui.add_space(6.0);
+                        render_hardware_identity_card(app, ui, &c, lang, form_factor);
+                    }
                 }
             });
-            ui.add_space(6.0);
+        });
+}
+
+/// Computes strictly panel-safe `(width, height)` for each hardware form factor across
+/// macOS, Windows (including 125%/150% DPI & 1366×768), and Linux viewports.
+pub fn compute_stage_chassis_size(
+    form_factor: DeviceFormFactor,
+    panel_w: f32,
+    avail_h: f32,
+    in_live_remote: bool,
+    tablet_live_portrait: bool,
+) -> Vec2 {
+    let safe_w = panel_w.max(180.0);
+    match form_factor {
+        DeviceFormFactor::Phone => {
+            let footer_reserve = if in_live_remote { 134.0 } else { 92.0 };
+            let max_w = (safe_w - 18.0).clamp(150.0, 218.0);
+            let target_h = (avail_h - footer_reserve).clamp(290.0, 440.0);
+            let w = (target_h * 0.495).clamp(150.0, max_w);
+            let h = (w / 0.495).min(target_h);
+            Vec2::new(w, h)
         }
-
-        // 2. Mode switcher pill bar (only when connected & authorized)
-        if connected_authorized {
-            render_mode_switcher(app, ui, &c, lang, form_factor);
-            ui.add_space(8.0);
-        } else {
-            ui.add_space(12.0);
-        }
-
-        // 3. Adaptive Hardware Chassis (Phone / Tablet / Car Head Unit / STB+TV)
-        let avail_w = ui.available_width();
-        let avail_h = ui.available_height();
-        let in_live_remote =
-            connected_authorized && app.phone_stage_mode == PhoneStageMode::LiveRemote;
-
-        let stage = match form_factor {
-            DeviceFormFactor::Phone => {
-                let footer_reserve = if in_live_remote { 126.0 } else { 90.0 };
-                let phone_h = (avail_h - footer_reserve).clamp(320.0, 440.0);
-                let phone_w = (phone_h * 0.495).clamp(168.0, 218.0);
-                paint_phone_chassis(ui, &c, Vec2::new(phone_w, phone_h))
-            }
-            DeviceFormFactor::Tablet => {
-                let live_portrait = in_live_remote
-                    && app.remote.device_width > 0
-                    && app.remote.device_height > app.remote.device_width;
-                if live_portrait {
-                    let tab_w = (avail_w * 0.78).clamp(198.0, 228.0);
-                    let tab_h = (tab_w * 1.38).clamp(274.0, (avail_h - 134.0).clamp(274.0, 332.0));
-                    paint_tablet_chassis(ui, &c, Vec2::new(tab_w, tab_h), true)
-                } else {
-                    ui.add_space(if in_live_remote { 8.0 } else { 18.0 });
-                    let tab_w = (avail_w - 8.0).clamp(236.0, 282.0);
-                    let tab_h = (tab_w * 0.72).clamp(174.0, 210.0);
-                    paint_tablet_chassis(ui, &c, Vec2::new(tab_w, tab_h), false)
-                }
-            }
-            DeviceFormFactor::CarHeadUnit => {
-                ui.add_space(if in_live_remote { 10.0 } else { 22.0 });
-                let hu_w = (avail_w - 4.0).clamp(244.0, 286.0);
-                let hu_h = (hu_w * 0.66).clamp(164.0, 194.0);
-                paint_car_head_unit_chassis(ui, &c, Vec2::new(hu_w, hu_h))
-            }
-            DeviceFormFactor::Stb => {
-                ui.add_space(if in_live_remote { 4.0 } else { 12.0 });
-                let tv_w = (avail_w - 4.0).clamp(244.0, 286.0);
-                let tv_h = (tv_w * 0.565).clamp(140.0, 164.0);
-                let stb_label = app
-                    .active_device_info
-                    .as_ref()
-                    .map(|d| {
-                        let m = d.model.trim();
-                        if m.is_empty() {
-                            "ANDROID TV BOX".to_string()
-                        } else {
-                            m.chars().take(14).collect::<String>().to_uppercase()
-                        }
-                    })
-                    .unwrap_or_else(|| "STB · ARMBIAN".to_string());
-                let led_col = if connected_authorized {
-                    Color32::from_rgb(76, 214, 150)
-                } else {
-                    Color32::from_rgb(232, 162, 54)
-                };
-                paint_stb_tv_chassis(ui, &c, Vec2::new(tv_w, tv_h), &stb_label, led_col)
-            }
-        };
-
-        // Interactive capacitive touch strip on Car Head Unit chassis
-        if !stage.hu_touch_keys.is_empty() {
-            handle_hu_capacitive_strip(app, ui, &stage.hu_touch_keys, connected_authorized);
-        }
-
-        // 4. Screen Content + Cable / Wi-Fi / Live Remote Controls Dock
-        if in_live_remote {
-            render_live_remote_screen(app, ui, &c, lang, &stage, form_factor);
-            ui.add_space(8.0);
-            render_remote_controls_dock(app, ui, &c, lang, form_factor);
-        } else if connected_authorized {
-            render_connected_info_screen(app, ui, &c, lang, stage.screen_rect, form_factor);
-            if is_wireless {
-                paint_wireless_indicator(ui, &c, stage.chassis_rect, form_factor);
+        DeviceFormFactor::Tablet => {
+            if tablet_live_portrait {
+                let max_w = (safe_w - 18.0).clamp(160.0, 224.0);
+                let w = (safe_w * 0.78).clamp(160.0, max_w);
+                let max_h = (avail_h - 136.0).clamp(240.0, 332.0);
+                let h = (w * 1.38).clamp(220.0, max_h);
+                Vec2::new(w, h)
             } else {
-                paint_usb_cable(ui, &c, stage.port_center, CableState::Connected);
-            }
-            if form_factor.is_landscape_preferred() {
-                ui.add_space(6.0);
-                render_hardware_identity_card(app, ui, &c, lang, form_factor);
-            }
-        } else if is_unauthorized {
-            render_unauthorized_screen(ui, lang, stage.screen_rect, form_factor);
-            paint_usb_cable(ui, &c, stage.port_center, CableState::Unauthorized);
-            if form_factor.is_landscape_preferred() {
-                ui.add_space(6.0);
-                render_hardware_identity_card(app, ui, &c, lang, form_factor);
-            }
-        } else {
-            let brand = app.setup_brand;
-            let action =
-                render_standby_screen(ui, lang, stage.screen_rect, brand, form_factor, adb_missing);
-            if let Some(act) = action {
-                match act {
-                    StandbyScreenAction::DownloadAdb => app.trigger_download_adb(),
-                    StandbyScreenAction::OpenUsbGuide => app.show_usb_guide_modal = true,
-                    StandbyScreenAction::Rescan => app.trigger_full_refresh(),
-                }
-            }
-            paint_usb_cable(ui, &c, stage.port_center, CableState::Waiting);
-            if form_factor.is_landscape_preferred() {
-                ui.add_space(6.0);
-                render_hardware_identity_card(app, ui, &c, lang, form_factor);
+                let max_w = (safe_w - 14.0).clamp(180.0, 276.0);
+                let w = max_w;
+                let h = (w * 0.72).clamp(140.0, 206.0);
+                Vec2::new(w, h)
             }
         }
-    });
+        DeviceFormFactor::CarHeadUnit => {
+            let w = (safe_w - 12.0).clamp(180.0, 280.0);
+            let h = (w * 0.66).clamp(132.0, 190.0);
+            Vec2::new(w, h)
+        }
+        DeviceFormFactor::Stb => {
+            let w = (safe_w - 12.0).clamp(180.0, 280.0);
+            let h = (w * 0.565).clamp(112.0, 160.0);
+            Vec2::new(w, h)
+        }
+    }
 }
 
 enum StandbyScreenAction {
@@ -1487,7 +1568,7 @@ fn render_connected_info_screen(
         info.model.clone()
     };
     let os_short = format!("Android {} · API {}", info.android_version, info.sdk_int);
-    let conn_label = if info.serial.contains(':') {
+    let conn_label = if is_wireless_serial(&info.serial) {
         if form_factor == DeviceFormFactor::Stb {
             "LAN / WI-FI"
         } else {
@@ -1692,7 +1773,7 @@ fn render_connected_info_screen(
     p.text(
         Pos2::new(screen.center().x + 6.0, status_y),
         Align2::CENTER_CENTER,
-        if info.serial.contains(':') {
+        if is_wireless_serial(&info.serial) {
             "WI-FI CONNECTED"
         } else {
             "USB CONNECTED"
@@ -1751,7 +1832,7 @@ fn render_connected_info_screen(
 
     let box_rect = Rect::from_center_size(
         Pos2::new(screen.center().x, screen.top() + screen.height() * 0.65),
-        Vec2::new(screen.width() * 0.84, 68.0),
+        Vec2::new(screen.width() * 0.88, 68.0),
     );
     p.rect_filled(
         box_rect,
@@ -1766,38 +1847,38 @@ fn render_connected_info_screen(
     );
 
     p.text(
-        Pos2::new(box_rect.left() + 10.0, box_rect.top() + 15.0),
+        Pos2::new(box_rect.left() + 8.0, box_rect.top() + 15.0),
         Align2::LEFT_CENTER,
         tr(lang, "Paket Aktif", "Active Apps"),
-        FontId::proportional(10.0),
+        FontId::proportional(9.8),
         Color32::from_rgb(154, 186, 174),
     );
     p.text(
-        Pos2::new(box_rect.right() - 10.0, box_rect.top() + 15.0),
+        Pos2::new(box_rect.right() - 8.0, box_rect.top() + 15.0),
         Align2::RIGHT_CENTER,
         format!("{active_pkgs}"),
-        FontId::monospace(11.0),
+        FontId::monospace(10.8),
         Color32::from_rgb(240, 248, 244),
     );
 
     if let Some(st) = &info.storage {
         p.text(
-            Pos2::new(box_rect.left() + 10.0, box_rect.top() + 36.0),
+            Pos2::new(box_rect.left() + 8.0, box_rect.top() + 36.0),
             Align2::LEFT_CENTER,
             "Storage",
-            FontId::proportional(10.0),
+            FontId::proportional(9.6),
             Color32::from_rgb(154, 186, 174),
         );
         p.text(
-            Pos2::new(box_rect.right() - 10.0, box_rect.top() + 36.0),
+            Pos2::new(box_rect.right() - 8.0, box_rect.top() + 36.0),
             Align2::RIGHT_CENTER,
-            format!("{} / {} ({}%)", st.used, st.size, st.use_percent),
-            FontId::monospace(9.5),
+            format!("{}/{} ({}%)", st.used, st.size, st.use_percent),
+            FontId::monospace(8.8),
             Color32::from_rgb(218, 236, 228),
         );
         let bar_bg = Rect::from_min_max(
-            Pos2::new(box_rect.left() + 10.0, box_rect.bottom() - 14.0),
-            Pos2::new(box_rect.right() - 10.0, box_rect.bottom() - 9.0),
+            Pos2::new(box_rect.left() + 8.0, box_rect.bottom() - 14.0),
+            Pos2::new(box_rect.right() - 8.0, box_rect.bottom() - 9.0),
         );
         p.rect_filled(bar_bg, CornerRadius::same(3), Color32::from_rgb(35, 62, 53));
         let frac = (st.use_percent as f32 / 100.0).clamp(0.0, 1.0);
@@ -2471,4 +2552,39 @@ fn paint_wireless_indicator(
         FontId::monospace(9.8),
         c.muted,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_chassis_never_exceeds_panel_width_across_os_viewports() {
+        // Test across macOS, Windows (1366x768 @ 125% DPI -> 614px tall), Linux, and minimum window.
+        for &(panel_w, avail_h) in &[
+            (296.0_f32, 740.0_f32),
+            (296.0, 560.0),
+            (260.0, 520.0),
+            (220.0, 480.0),
+        ] {
+            for &ff in &[
+                DeviceFormFactor::Phone,
+                DeviceFormFactor::Tablet,
+                DeviceFormFactor::CarHeadUnit,
+                DeviceFormFactor::Stb,
+            ] {
+                for &remote in &[false, true] {
+                    for &portrait in &[false, true] {
+                        let sz = compute_stage_chassis_size(ff, panel_w, avail_h, remote, portrait);
+                        let alloc_w = sz.x + 10.0;
+                        assert!(
+                            alloc_w <= panel_w + 0.5,
+                            "chassis {:?} alloc_w={alloc_w} overflowed panel_w={panel_w} (avail_h={avail_h}, remote={remote})",
+                            ff
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

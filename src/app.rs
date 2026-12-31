@@ -15,7 +15,7 @@ use crate::models::{
     CompletionSummary, DebloatAction, DeviceFormFactor, DeviceInfo, DeviceTuneState,
     HibernateAppEntry, HistoryStore, JunkScanReport, KnownPackageMeta, KpiScope, MediaCleanResult,
     MediaFileEntry, MemoryScanReport, PackageEntry, Preset, RamInfo, ThermalHealthReport,
-    UpdateCheckInfo, format_bytes,
+    UpdateCheckInfo, format_bytes, is_wireless_serial,
 };
 use crate::network::{
     APP_VERSION, check_app_updates, download_official_platform_tools, download_release_asset,
@@ -42,11 +42,14 @@ use crate::ui::{
     phone_stage, presets_view, primary_button, status_dot, supported_devices_view, tool_icon,
     tools_view, wizard_bar,
 };
+use crate::wireless_qr::{self, QrPairingPhase, QrPairingSession};
 use chrono::Local;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -90,6 +93,13 @@ pub enum ExperimentalRomFilter {
 pub enum PhoneStageMode {
     DeviceInfo,
     LiveRemote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WirelessModalTab {
+    #[default]
+    QrCode,
+    ManualAndMdns,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -641,6 +651,15 @@ enum WorkerEvent {
     },
     UpdateDownloadDone(Result<PathBuf, String>),
     WirelessResult(Result<String, String>),
+    WirelessPairOutcome {
+        ip: String,
+        res: Result<String, String>,
+        paired_needs_port: bool,
+    },
+    QrPairingPhaseUpdate {
+        session_id: u64,
+        phase: QrPairingPhase,
+    },
     MdnsServicesDone(Result<Vec<MdnsAdbService>, String>),
     ApkInstallDone(Vec<ApkInstallItemResult>),
     ApkExtractDone {
@@ -737,6 +756,7 @@ pub struct ColkeApp {
 
     // Wireless ADB & USB Guide modals
     pub show_wireless_modal: bool,
+    pub wireless_modal_tab: WirelessModalTab,
     pub wireless_connect_addr: String,
     pub wireless_pair_addr: String,
     pub wireless_pair_code: String,
@@ -744,6 +764,9 @@ pub struct ColkeApp {
     pub mdns_scanning: bool,
     pub mdns_auto_scanned: bool,
     pub mdns_last_note: Option<String>,
+    pub qr_pairing_session: Option<QrPairingSession>,
+    pub qr_pairing_phase: QrPairingPhase,
+    qr_pairing_cancel: Option<Arc<AtomicBool>>,
     pub show_usb_guide_modal: bool,
     pub usb_guide_brand: UsbGuideBrand,
     pub help_guide_track: HelpGuideTrack,
@@ -944,6 +967,7 @@ impl ColkeApp {
             wizard_focused_step: None,
             wizard_preset_id: String::new(),
             show_wireless_modal: false,
+            wireless_modal_tab: WirelessModalTab::QrCode,
             wireless_connect_addr: String::new(),
             wireless_pair_addr: String::new(),
             wireless_pair_code: String::new(),
@@ -951,6 +975,9 @@ impl ColkeApp {
             mdns_scanning: false,
             mdns_auto_scanned: false,
             mdns_last_note: None,
+            qr_pairing_session: None,
+            qr_pairing_phase: QrPairingPhase::WaitingForScan,
+            qr_pairing_cancel: None,
             show_usb_guide_modal: false,
             usb_guide_brand: UsbGuideBrand::Xiaomi,
             help_guide_track: HelpGuideTrack::PhoneTablet,
@@ -1354,6 +1381,16 @@ impl ColkeApp {
             .all_presets()
             .into_iter()
             .filter(|p| {
+                // Keep specialized Car Head Unit & STB presets exclusively for matching form factors
+                // so a Smartphone/Tablet never recommends "Car Head Unit Safe Clean" in Smart Clean.
+                let is_carhu_preset = p.id.starts_with("carhu_");
+                let is_stb_preset = p.id.starts_with("stb_");
+                if is_carhu_preset && !is_carhu {
+                    return false;
+                }
+                if is_stb_preset && !is_stb {
+                    return false;
+                }
                 p.matches_brand(brand_key)
                     || (is_stb && p.matches_brand("stb"))
                     || (is_carhu && p.matches_brand("carhu"))
@@ -1619,14 +1656,98 @@ impl ColkeApp {
         if self.is_busy() || addr.trim().is_empty() || code.trim().is_empty() {
             return;
         }
-        self.busy_message = Some(format!("Pairing Wi-Fi ADB ({})...", addr.trim()));
+        self.busy_message = Some(format!(
+            "Pairing & connecting Wi-Fi ADB ({})...",
+            addr.trim()
+        ));
         let adb = self.adb.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
             let _ = tx.send(WorkerEvent::LogLine(format!("-> adb pair {}", addr.trim())));
-            let res = adb.pair_wireless(&addr, &code);
+            let ip = wireless_qr::extract_host_ip(&addr);
+            match adb.pair_wireless(&addr, &code) {
+                Ok(pair_msg) => {
+                    let _ = tx.send(WorkerEvent::LogLine(format!(
+                        "Pair OK: {pair_msg} — mencari port Wireless Debugging di {ip}..."
+                    )));
+                    match adb.auto_connect_after_pair(&ip) {
+                        Ok(conn_msg) => {
+                            let _ = tx.send(WorkerEvent::WirelessPairOutcome {
+                                ip,
+                                res: Ok(format!("{pair_msg} -> {conn_msg}")),
+                                paired_needs_port: false,
+                            });
+                        }
+                        Err(hint) => {
+                            let _ = tx.send(WorkerEvent::WirelessPairOutcome {
+                                ip,
+                                res: Ok(format!("{pair_msg}. {hint}")),
+                                paired_needs_port: true,
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(WorkerEvent::WirelessPairOutcome {
+                        ip,
+                        res: Err(err),
+                        paired_needs_port: false,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn trigger_enable_wifi_from_usb(&mut self, usb_serial: String) {
+        if self.is_busy() || usb_serial.trim().is_empty() {
+            return;
+        }
+        self.busy_message = Some(format!(
+            "Mengaktifkan Wi-Fi ADB (tcpip 5555) via USB ({usb_serial})..."
+        ));
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(WorkerEvent::LogLine(format!(
+                "-> adb -s {usb_serial} tcpip 5555 + auto-connect WLAN"
+            )));
+            let res = adb.enable_wifi_adb_from_usb(&usb_serial);
             let _ = tx.send(WorkerEvent::WirelessResult(res));
         });
+    }
+
+    pub fn start_qr_pairing_session(&mut self) {
+        self.stop_qr_pairing_session();
+        match QrPairingSession::generate() {
+            Ok(session) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel_bg = Arc::clone(&cancel);
+                let session_bg = session.clone();
+                let session_id = session.session_id;
+                let adb = self.adb.clone();
+                let tx = self.tx.clone();
+
+                self.qr_pairing_session = Some(session);
+                self.qr_pairing_phase = QrPairingPhase::WaitingForScan;
+                self.qr_pairing_cancel = Some(cancel);
+
+                thread::spawn(move || {
+                    wireless_qr::watch_qr_pairing(&adb, &session_bg, &cancel_bg, |phase| {
+                        let _ = tx.send(WorkerEvent::QrPairingPhaseUpdate { session_id, phase });
+                    });
+                });
+            }
+            Err(err) => {
+                self.qr_pairing_session = None;
+                self.qr_pairing_phase = QrPairingPhase::Failed(err);
+            }
+        }
+    }
+
+    pub fn stop_qr_pairing_session(&mut self) {
+        if let Some(flag) = self.qr_pairing_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn trigger_discover_mdns(&mut self) {
@@ -2808,6 +2929,89 @@ impl ColkeApp {
                         }
                     }
                 }
+                WorkerEvent::WirelessPairOutcome {
+                    ip,
+                    res,
+                    paired_needs_port,
+                } => {
+                    self.busy_message = None;
+                    match res {
+                        Ok(msg) => {
+                            self.log(format!("Wireless ADB Pair: {msg}"));
+                            if paired_needs_port {
+                                if !ip.is_empty() {
+                                    self.wireless_connect_addr = format!("{ip}:");
+                                }
+                                self.toast = Some((msg, c.amber));
+                                self.trigger_discover_mdns();
+                            } else {
+                                self.show_wireless_modal = false;
+                                self.stop_qr_pairing_session();
+                                self.toast = Some((msg, c.green));
+                                self.trigger_full_refresh();
+                            }
+                        }
+                        Err(e) => {
+                            self.log(format!("Wireless ADB pair error: {e}"));
+                            let expected_net = is_expected_wireless_network_error(&e);
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: if expected_net { "diagnostic" } else { "fail" },
+                                severity: if expected_net { "info" } else { "warning" },
+                                category: "wireless_adb",
+                                error_code: "WIRELESS_ADB_FAILED".into(),
+                                title: "Wireless ADB pair/connect failed".into(),
+                                message: e.clone(),
+                                stack_trace: String::new(),
+                                device: self.current_device_telemetry(),
+                                tags: vec!["wireless-adb".into(), "adb".into(), "pair".into()],
+                                payload: None,
+                            });
+                            self.toast = Some((e, c.amber));
+                        }
+                    }
+                }
+                WorkerEvent::QrPairingPhaseUpdate { session_id, phase } => {
+                    let is_current = self
+                        .qr_pairing_session
+                        .as_ref()
+                        .is_some_and(|s| s.session_id == session_id);
+                    if !is_current {
+                        continue;
+                    }
+                    match &phase {
+                        QrPairingPhase::Pairing { addr } => {
+                            self.log(format!(
+                                "QR Code terdeteksi di {addr} — menjalankan adb pair..."
+                            ));
+                        }
+                        QrPairingPhase::Connecting { ip } => {
+                            self.log(format!(
+                                "QR Pair sukses! Mencari port Wireless Debugging di {ip}..."
+                            ));
+                        }
+                        QrPairingPhase::Connected { msg } => {
+                            self.log(format!("Wireless ADB QR sukses: {msg}"));
+                            self.toast = Some((msg.clone(), c.green));
+                            self.show_wireless_modal = false;
+                            self.stop_qr_pairing_session();
+                            self.trigger_full_refresh();
+                        }
+                        QrPairingPhase::PairedNeedsPort { ip, msg } => {
+                            self.log(format!("Wireless ADB QR paired: {msg}"));
+                            if !ip.is_empty() {
+                                self.wireless_connect_addr = format!("{ip}:");
+                            }
+                            self.wireless_modal_tab = WirelessModalTab::ManualAndMdns;
+                            self.trigger_discover_mdns();
+                            self.toast = Some((msg.clone(), c.amber));
+                        }
+                        QrPairingPhase::Failed(err) => {
+                            self.log(format!("Wireless ADB QR: {err}"));
+                        }
+                        QrPairingPhase::WaitingForScan => {}
+                    }
+                    self.qr_pairing_phase = phase;
+                }
                 WorkerEvent::MdnsServicesDone(res) => {
                     self.mdns_scanning = false;
                     match res {
@@ -3193,7 +3397,7 @@ impl ColkeApp {
                                         "onboarding".into(),
                                     ],
                                     payload: Some(json!({
-                                        "wireless": info.serial.contains(':'),
+                                        "wireless": is_wireless_serial(&info.serial),
                                         "connection_state": info.connection_state.label(),
                                     })),
                                 });
@@ -3222,7 +3426,7 @@ impl ColkeApp {
                                         "disconnect".into(),
                                     ],
                                     payload: Some(json!({
-                                        "wireless": info.serial.contains(':'),
+                                        "wireless": is_wireless_serial(&info.serial),
                                         "connection_state": info.connection_state.label(),
                                     })),
                                 });
@@ -3285,7 +3489,7 @@ impl ColkeApp {
                                         "mdm_detected": info.mdm_detected,
                                         "can_restore_existing": info.can_restore_existing,
                                         "users_count": info.users.len(),
-                                        "wireless": info.serial.contains(':'),
+                                        "wireless": is_wireless_serial(&info.serial),
                                         "indexed_packages": self.packages.len(),
                                     })),
                                 });
@@ -5359,11 +5563,37 @@ impl ColkeApp {
     fn render_wireless_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
         if !self.show_wireless_modal {
             self.mdns_auto_scanned = false;
+            if self.qr_pairing_cancel.is_some() {
+                self.stop_qr_pairing_session();
+            }
             return;
         }
         if !self.mdns_auto_scanned && !self.mdns_scanning {
             self.trigger_discover_mdns();
         }
+        if self.wireless_modal_tab == WirelessModalTab::QrCode
+            && self.qr_pairing_cancel.is_none()
+            && (self.qr_pairing_session.is_none()
+                || matches!(
+                    self.qr_pairing_phase,
+                    QrPairingPhase::Connected { .. }
+                        | QrPairingPhase::PairedNeedsPort { .. }
+                        | QrPairingPhase::WaitingForScan
+                ))
+        {
+            self.start_qr_pairing_session();
+        }
+        if self.wireless_modal_tab == WirelessModalTab::QrCode
+            && matches!(
+                self.qr_pairing_phase,
+                QrPairingPhase::WaitingForScan
+                    | QrPairingPhase::Pairing { .. }
+                    | QrPairingPhase::Connecting { .. }
+            )
+        {
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
+
         let c = self.colors();
         let lang = self.settings.language;
         self.render_backdrop(ctx, backdrop_id);
@@ -5372,7 +5602,15 @@ impl ColkeApp {
         let mut do_connect = None;
         let mut do_pair = None;
         let mut do_rescan_mdns = false;
+        let mut do_regen_qr = false;
+        let mut do_usb_to_wifi: Option<String> = None;
         let busy = self.is_busy();
+
+        let usb_connected_serial = self
+            .devices
+            .iter()
+            .find(|d| d.state == crate::models::AdbConnectionState::Device && !d.is_wireless())
+            .map(|d| (d.serial.clone(), d.display_name()));
 
         let pair_addr_err = if self.wireless_pair_addr.trim().is_empty() {
             None
@@ -5392,269 +5630,562 @@ impl ColkeApp {
 
         egui::Window::new(tr(
             lang,
-            "Wireless ADB (Wi-Fi Debugging & Auto-Discovery)",
-            "Wireless ADB (Wi-Fi Debugging & Auto-Discovery)",
+            "Wireless ADB (QR Code, Auto-Discovery & Wi-Fi)",
+            "Wireless ADB (QR Code, Auto-Discovery & Wi-Fi)",
         ))
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(530.0)
+        .default_width(570.0)
         .show(ctx, |ui| {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Hubungkan perangkat Android (HP, Tablet, STB, atau Car Head Unit) tanpa kabel USB pada jaringan Wi-Fi / Hotspot yang sama.",
-                    "Connect any Android device (Phone, Tablet, STB, or Car Head Unit) wirelessly over the same Wi-Fi / Hotspot.",
+                    "Hubungkan HP Android, Tablet, STB, atau Car Head Unit tanpa kabel USB pada jaringan Wi-Fi / Hotspot yang sama.",
+                    "Connect Android Phones, Tablets, STBs, or Car Head Units wirelessly over the same Wi-Fi / Hotspot.",
                 ))
                 .size(12.0)
                 .color(c.text_secondary),
             );
-            ui.add_space(9.0);
+            ui.add_space(8.0);
 
-            // Auto-Discovery mDNS Panel
-            Frame::new()
-                .fill(c.bg_card_alt)
-                .stroke(Stroke::new(1.0, c.green_border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        status_dot(
-                            ui,
-                            if self.mdns_services.is_empty() {
-                                c.amber
-                            } else {
-                                c.green
-                            },
-                            4.0,
-                        );
-                        ui.label(
+            // Clean 2-Tab Switcher: QR Code (Instant) vs 6-Digit Code & Manual IP
+            ui.horizontal(|ui| {
+                let qr_active = self.wireless_modal_tab == WirelessModalTab::QrCode;
+                let manual_active = self.wireless_modal_tab == WirelessModalTab::ManualAndMdns;
+                if ui
+                    .add(
+                        egui::Button::new(
                             RichText::new(tr(
                                 lang,
-                                "Auto-Discovery Perangkat Wi-Fi (mDNS)",
-                                "Nearby Wi-Fi ADB Auto-Discovery (mDNS)",
+                                "QR Code (Scan dari HP)",
+                                "QR Code (Scan on Phone)",
                             ))
+                            .size(12.0)
                             .strong()
-                            .size(12.3)
-                            .color(c.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    !self.mdns_scanning,
-                                    egui::Button::new(if self.mdns_scanning {
-                                        tr(lang, "Memindai...", "Scanning...")
-                                    } else {
-                                        tr(lang, "Pindai Ulang Wi-Fi", "Scan Wi-Fi")
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                do_rescan_mdns = true;
-                            }
-                        });
-                    });
+                            .color(if qr_active { c.btn_on_solid } else { c.text }),
+                        )
+                        .fill(if qr_active { c.accent_btn } else { c.bg_card_alt })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if qr_active { c.accent_btn } else { c.border },
+                        ))
+                        .corner_radius(CornerRadius::same(7)),
+                    )
+                    .clicked()
+                {
+                    self.wireless_modal_tab = WirelessModalTab::QrCode;
+                    if self.qr_pairing_cancel.is_none() {
+                        do_regen_qr = true;
+                    }
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(tr(
+                                lang,
+                                "Kode 6-Digit & IP Manual",
+                                "6-Digit Code & Manual IP",
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(if manual_active {
+                                c.btn_on_solid
+                            } else {
+                                c.text
+                            }),
+                        )
+                        .fill(if manual_active {
+                            c.accent_btn
+                        } else {
+                            c.bg_card_alt
+                        })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if manual_active { c.accent_btn } else { c.border },
+                        ))
+                        .corner_radius(CornerRadius::same(7)),
+                    )
+                    .clicked()
+                {
+                    self.wireless_modal_tab = WirelessModalTab::ManualAndMdns;
+                    self.stop_qr_pairing_session();
+                }
+            });
 
-                    if !self.mdns_services.is_empty() {
-                        ui.add_space(6.0);
-                        let services = self.mdns_services.clone();
-                        for svc in services {
-                            Frame::new()
-                                .fill(c.bg_card)
-                                .stroke(Stroke::new(1.0, c.border))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(8, 5))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if svc.is_pairing {
-                                            badge(
-                                                ui,
-                                                tr(lang, "PASANGKAN", "PAIRING"),
-                                                c.amber,
-                                                c.amber_bg,
-                                            );
-                                        } else {
-                                            badge(
-                                                ui,
-                                                tr(lang, "SIAP HUBUNG", "CONNECT"),
-                                                c.green,
-                                                c.green_bg,
-                                            );
-                                        }
+            ui.add_space(9.0);
+
+            match self.wireless_modal_tab {
+                WirelessModalTab::QrCode => {
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.green_border))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                // Left: Crisp pure-white-bordered QR Code canvas
+                                ui.vertical(|ui| {
+                                    if let Some(ref session) = self.qr_pairing_session {
+                                        wireless_qr::paint_qr_code(ui, session, 206.0);
+                                        ui.add_space(4.0);
                                         ui.label(
-                                            RichText::new(&svc.addr)
+                                            RichText::new(&session.service_name)
                                                 .monospace()
-                                                .strong()
-                                                .size(11.8)
-                                                .color(c.text),
+                                                .size(9.5)
+                                                .color(c.muted),
                                         );
-                                        ui.label(
-                                            RichText::new(&svc.name).size(10.5).color(c.muted),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if svc.is_pairing {
-                                                    if ui
-                                                        .small_button(tr(
-                                                            lang,
-                                                            "Isi ke Pair",
-                                                            "Fill Pair",
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        self.wireless_pair_addr = svc.addr.clone();
-                                                    }
-                                                } else if primary_button(
-                                                    ui,
-                                                    &c,
-                                                    tr(lang, "Hubungkan", "Connect"),
-                                                    !busy,
-                                                    c.accent_btn,
+                                    } else {
+                                        ui.allocate_space(egui::vec2(206.0, 206.0));
+                                    }
+                                });
+
+                                ui.add_space(12.0);
+
+                                // Right: Live Status + Step-by-step Xiaomi/Android guide
+                                ui.vertical(|ui| {
+                                    let (st_col, st_bg, st_txt) = match &self.qr_pairing_phase {
+                                        QrPairingPhase::WaitingForScan => (
+                                            c.green,
+                                            c.green_bg,
+                                            tr(
+                                                lang,
+                                                "● Menunggu scan QR dari HP...",
+                                                "● Waiting for QR scan on phone...",
+                                            )
+                                            .to_string(),
+                                        ),
+                                        QrPairingPhase::Pairing { addr } => (
+                                            c.blue,
+                                            c.blue_bg,
+                                            format!(
+                                                "{} ({addr})...",
+                                                tr(lang, "● Memasangkan", "● Pairing")
+                                            ),
+                                        ),
+                                        QrPairingPhase::Connecting { ip } => (
+                                            c.blue,
+                                            c.blue_bg,
+                                            format!(
+                                                "{} ({ip})...",
+                                                tr(
+                                                    lang,
+                                                    "● Terpasang! Menghubungkan otomatis",
+                                                    "● Paired! Auto-connecting"
                                                 )
-                                                .clicked()
-                                                {
-                                                    self.wireless_connect_addr = svc.addr.clone();
-                                                    do_connect = Some(svc.addr.clone());
-                                                    close = true;
-                                                }
-                                            },
+                                            ),
+                                        ),
+                                        QrPairingPhase::Connected { msg } => {
+                                            (c.green, c.green_bg, format!("✓ {msg}"))
+                                        }
+                                        QrPairingPhase::PairedNeedsPort { msg, .. } => {
+                                            (c.amber, c.amber_bg, format!("⚠ {msg}"))
+                                        }
+                                        QrPairingPhase::Failed(err) => {
+                                            (c.red, c.red_bg, format!("× {err}"))
+                                        }
+                                    };
+                                    badge(ui, &st_txt, st_col, st_bg);
+                                    ui.add_space(8.0);
+
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Cara Scan (Android 11–16 / HyperOS):",
+                                            "How to Scan (Android 11–16 / HyperOS):",
+                                        ))
+                                        .strong()
+                                        .size(12.2)
+                                        .color(c.text),
+                                    );
+                                    ui.add_space(4.0);
+                                    for step in [
+                                        tr(
+                                            lang,
+                                            "1. Pastikan Mac/PC & HP di Wi-Fi yang sama (matikan VPN).",
+                                            "1. Keep PC & phone on the same Wi-Fi (disable VPN).",
+                                        ),
+                                        tr(
+                                            lang,
+                                            "2. Di HP: Opsi Pengembang → Wireless Debugging (Aktifkan).",
+                                            "2. On phone: Developer Options → Wireless Debugging (ON).",
+                                        ),
+                                        tr(
+                                            lang,
+                                            "3. Ketuk 'Pair device with QR code' lalu scan QR di kiri.",
+                                            "3. Tap 'Pair device with QR code' and scan the QR left.",
+                                        ),
+                                        tr(
+                                            lang,
+                                            "4. Tetap di layar Wireless Debugging — ColkeApp akan otomatis Pair & Connect!",
+                                            "4. Stay on the Wireless Debugging screen — ColkeApp auto-pairs & connects!",
+                                        ),
+                                    ] {
+                                        ui.label(
+                                            RichText::new(step)
+                                                .size(11.2)
+                                                .color(c.text_secondary),
                                         );
+                                        ui.add_space(2.0);
+                                    }
+
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .button(tr(lang, "Buat QR Baru", "New QR Code"))
+                                            .clicked()
+                                        {
+                                            do_regen_qr = true;
+                                        }
+                                        if ui
+                                            .button(tr(
+                                                lang,
+                                                "Pakai Kode 6-Digit →",
+                                                "Use 6-Digit Code →",
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.wireless_modal_tab =
+                                                WirelessModalTab::ManualAndMdns;
+                                            self.stop_qr_pairing_session();
+                                        }
                                     });
                                 });
-                            ui.add_space(4.0);
-                        }
-                    } else if let Some(note) = &self.mdns_last_note {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(note).size(11.0).color(c.muted));
-                    }
-                });
+                            });
+                        });
 
-            ui.add_space(9.0);
-
-            Frame::new()
-                .fill(c.bg_card_alt)
-                .stroke(Stroke::new(1.0, c.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Langkah A — Pairing Perangkat Baru (Android 11–16, sekali saja)",
-                            "Step A — Pair New Device (Android 11–16, first time only)",
-                        ))
-                        .strong()
-                        .size(12.4)
-                        .color(c.accent),
-                    );
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Buka Wireless Debugging -> Pair device with pairing code. Masukkan IP:Port (kiri) dan 6 digit Kode Pairing (kanan).",
-                            "Open Wireless Debugging -> Pair device with pairing code. Enter IP:Port (left) and 6-digit Pairing Code (right).",
-                        ))
-                        .size(11.0)
-                        .color(c.muted),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.wireless_pair_addr)
-                                .desired_width(215.0)
-                                .hint_text("192.168.1.25:37421"),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.wireless_pair_code)
-                                .desired_width(120.0)
-                                .hint_text(tr(lang, "Kode 6 digit", "6-digit code")),
-                        );
-                        let ok = !busy
-                            && !self.wireless_pair_addr.trim().is_empty()
-                            && !self.wireless_pair_code.trim().is_empty()
-                            && pair_addr_err.is_none()
-                            && pair_code_err.is_none();
-                        if primary_button(
-                            ui,
-                            &c,
-                            tr(lang, "Pasangkan", "Pair"),
-                            ok,
-                            c.accent_btn,
-                        )
-                        .clicked()
-                        {
-                            do_pair = Some((
-                                self.wireless_pair_addr.clone(),
-                                self.wireless_pair_code.clone(),
-                            ));
-                        }
-                    });
-                    if let Some(err) = pair_addr_err.or(pair_code_err) {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber));
-                    }
-                });
-
-            ui.add_space(9.0);
-
-            Frame::new()
-                .fill(c.bg_card_alt)
-                .stroke(Stroke::new(1.0, c.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Langkah B — Connect (IP:Port Wireless Debugging atau IP Car HU / STB)",
-                            "Step B — Connect (Wireless Debugging IP:Port or Car HU / STB IP)",
-                        ))
-                        .strong()
-                        .size(12.4)
-                        .color(c.green),
-                    );
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Untuk Car Head Unit / STB dengan ADB TCP/IP, cukup ketik IP (otomatis memakai port :5555).",
-                            "For Car Head Units / STBs with ADB TCP/IP, typing just the IP defaults automatically to :5555.",
-                        ))
-                        .size(10.8)
-                        .color(c.muted),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.wireless_connect_addr)
-                                .desired_width(345.0)
-                                .hint_text(tr(
+                    ui.add_space(8.0);
+                    // Xiaomi / HyperOS specific wireless troubleshooting tip box
+                    Frame::new()
+                        .fill(c.amber_bg)
+                        .stroke(Stroke::new(1.0, c.amber_border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(
                                     lang,
-                                    "192.168.1.25:41283 atau 192.168.43.88",
-                                    "192.168.1.25:41283 or 192.168.43.88",
-                                )),
-                        );
-                        let ok = !busy
-                            && !self.wireless_connect_addr.trim().is_empty()
-                            && conn_addr_err.is_none();
-                        if primary_button(
-                            ui,
-                            &c,
-                            tr(lang, "Hubungkan", "Connect"),
-                            ok,
-                            c.accent_btn,
-                        )
-                        .clicked()
-                        {
-                            do_connect = Some(self.wireless_connect_addr.clone());
-                            close = true;
-                        }
+                                    "Tip Xiaomi / HyperOS (13T, Redmi, POCO): Pastikan izin 'Local Network' macOS aktif, jangan keluar dari layar Wireless Debugging saat scan, dan aktifkan 'USB debugging (Security settings)'. Jika router memblokir mDNS/AP Isolation, pakai tab Kode 6-Digit atau tombol USB → Wi-Fi di bawah.",
+                                    "Xiaomi / HyperOS Tip (13T, Redmi, POCO): Keep macOS Local Network permission allowed, stay on the Wireless Debugging screen during scan, and enable 'USB debugging (Security settings)'. If your router blocks mDNS/AP Isolation, use the 6-Digit Code tab or the USB → Wi-Fi button below.",
+                                ))
+                                .size(10.8)
+                                .color(c.text_secondary),
+                            );
+                        });
+                }
+
+                WirelessModalTab::ManualAndMdns => {
+                    // Auto-Discovery mDNS Panel
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.green_border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_dot(
+                                    ui,
+                                    if self.mdns_services.is_empty() {
+                                        c.amber
+                                    } else {
+                                        c.green
+                                    },
+                                    4.0,
+                                );
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Auto-Discovery Perangkat Wi-Fi (mDNS)",
+                                        "Nearby Wi-Fi ADB Auto-Discovery (mDNS)",
+                                    ))
+                                    .strong()
+                                    .size(12.3)
+                                    .color(c.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !self.mdns_scanning,
+                                                egui::Button::new(if self.mdns_scanning {
+                                                    tr(lang, "Memindai...", "Scanning...")
+                                                } else {
+                                                    tr(lang, "Pindai Ulang Wi-Fi", "Scan Wi-Fi")
+                                                }),
+                                            )
+                                            .clicked()
+                                        {
+                                            do_rescan_mdns = true;
+                                        }
+                                    },
+                                );
+                            });
+
+                            if !self.mdns_services.is_empty() {
+                                ui.add_space(6.0);
+                                let services = self.mdns_services.clone();
+                                for svc in services {
+                                    Frame::new()
+                                        .fill(c.bg_card)
+                                        .stroke(Stroke::new(1.0, c.border))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if svc.is_pairing {
+                                                    badge(
+                                                        ui,
+                                                        tr(lang, "PASANGKAN", "PAIRING"),
+                                                        c.amber,
+                                                        c.amber_bg,
+                                                    );
+                                                } else {
+                                                    badge(
+                                                        ui,
+                                                        tr(lang, "SIAP HUBUNG", "CONNECT"),
+                                                        c.green,
+                                                        c.green_bg,
+                                                    );
+                                                }
+                                                ui.label(
+                                                    RichText::new(&svc.addr)
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(11.8)
+                                                        .color(c.text),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&svc.name)
+                                                        .size(10.5)
+                                                        .color(c.muted),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if svc.is_pairing {
+                                                            if ui
+                                                                .small_button(tr(
+                                                                    lang,
+                                                                    "Isi ke Pair",
+                                                                    "Fill Pair",
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                self.wireless_pair_addr =
+                                                                    svc.addr.clone();
+                                                            }
+                                                        } else if primary_button(
+                                                            ui,
+                                                            &c,
+                                                            tr(lang, "Hubungkan", "Connect"),
+                                                            !busy,
+                                                            c.accent_btn,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            self.wireless_connect_addr =
+                                                                svc.addr.clone();
+                                                            do_connect = Some(svc.addr.clone());
+                                                            close = true;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.add_space(4.0);
+                                }
+                            } else if let Some(note) = &self.mdns_last_note {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(note).size(11.0).color(c.muted));
+                            }
+                        });
+
+                    ui.add_space(9.0);
+
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Langkah A — Pairing Perangkat Baru (otomatis Connect setelah Pair)",
+                                    "Step A — Pair New Device (auto-connects after pairing)",
+                                ))
+                                .strong()
+                                .size(12.4)
+                                .color(c.accent),
+                            );
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Buka Wireless Debugging → Pair device with pairing code. Masukkan IP:Port (kiri) dan 6 digit Kode Pairing (kanan).",
+                                    "Open Wireless Debugging → Pair device with pairing code. Enter IP:Port (left) and 6-digit Pairing Code (right).",
+                                ))
+                                .size(11.0)
+                                .color(c.muted),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.wireless_pair_addr)
+                                        .desired_width(235.0)
+                                        .hint_text("192.168.1.25:37421"),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.wireless_pair_code)
+                                        .desired_width(130.0)
+                                        .hint_text(tr(lang, "Kode 6 digit", "6-digit code")),
+                                );
+                                let ok = !busy
+                                    && !self.wireless_pair_addr.trim().is_empty()
+                                    && !self.wireless_pair_code.trim().is_empty()
+                                    && pair_addr_err.is_none()
+                                    && pair_code_err.is_none();
+                                if primary_button(
+                                    ui,
+                                    &c,
+                                    tr(lang, "Pasangkan", "Pair"),
+                                    ok,
+                                    c.accent_btn,
+                                )
+                                .clicked()
+                                {
+                                    do_pair = Some((
+                                        self.wireless_pair_addr.clone(),
+                                        self.wireless_pair_code.clone(),
+                                    ));
+                                }
+                            });
+                            if let Some(err) = pair_addr_err.or(pair_code_err) {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber),
+                                );
+                            }
+                        });
+
+                    ui.add_space(9.0);
+
+                    Frame::new()
+                        .fill(c.bg_card_alt)
+                        .stroke(Stroke::new(1.0, c.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Langkah B — Connect (IP:Port layar utama Wireless Debugging atau IP Car HU / STB)",
+                                    "Step B — Connect (main Wireless Debugging IP:Port or Car HU / STB IP)",
+                                ))
+                                .strong()
+                                .size(12.4)
+                                .color(c.green),
+                            );
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Catat: Port di layar utama Wireless Debugging BERBEDA dari Port Pairing! Untuk Car HU/STB, cukup ketik IP (otomatis :5555).",
+                                    "Note: The main Wireless Debugging port DIFFERS from the Pairing port! For Car HU/STB, typing just the IP defaults to :5555.",
+                                ))
+                                .size(10.8)
+                                .color(c.muted),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.wireless_connect_addr)
+                                        .desired_width(375.0)
+                                        .hint_text(tr(
+                                            lang,
+                                            "192.168.1.25:41283 atau 192.168.43.88",
+                                            "192.168.1.25:41283 or 192.168.43.88",
+                                        )),
+                                );
+                                let ok = !busy
+                                    && !self.wireless_connect_addr.trim().is_empty()
+                                    && conn_addr_err.is_none();
+                                if primary_button(
+                                    ui,
+                                    &c,
+                                    tr(lang, "Hubungkan", "Connect"),
+                                    ok,
+                                    c.accent_btn,
+                                )
+                                .clicked()
+                                {
+                                    do_connect = Some(self.wireless_connect_addr.clone());
+                                    close = true;
+                                }
+                            });
+                            if let Some(err) = conn_addr_err {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber),
+                                );
+                            }
+                        });
+                }
+            }
+
+            // Bonus 1-Click USB -> Wi-Fi (adb tcpip 5555) bar whenever a USB device is plugged in!
+            if let Some((usb_serial, usb_label)) = usb_connected_serial {
+                ui.add_space(9.0);
+                Frame::new()
+                    .fill(c.blue_bg)
+                    .stroke(Stroke::new(1.0, c.border_strong))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Pindah Cepat USB → Wi-Fi (Anti Gagal mDNS)",
+                                        "Quick USB → Wi-Fi Switch (Bypasses mDNS)",
+                                    ))
+                                    .strong()
+                                    .size(11.8)
+                                    .color(c.blue),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{usb_label} — {}",
+                                        tr(
+                                            lang,
+                                            "aktifkan tcpip 5555 & hubungkan via IP Wi-Fi otomatis.",
+                                            "enables tcpip 5555 & connects over Wi-Fi IP automatically."
+                                        )
+                                    ))
+                                    .size(10.6)
+                                    .color(c.text_secondary),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if primary_button(
+                                    ui,
+                                    &c,
+                                    tr(lang, "USB → Wi-Fi (5555)", "USB → Wi-Fi (5555)"),
+                                    !busy,
+                                    c.blue,
+                                )
+                                .clicked()
+                                {
+                                    do_usb_to_wifi = Some(usb_serial);
+                                    close = true;
+                                }
+                            });
+                        });
                     });
-                    if let Some(err) = conn_addr_err {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("⚠ {err}")).size(11.0).color(c.amber));
-                    }
-                });
+            }
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -5666,6 +6197,9 @@ impl ColkeApp {
             });
         });
 
+        if do_regen_qr {
+            self.start_qr_pairing_session();
+        }
         if do_rescan_mdns {
             self.trigger_discover_mdns();
         }
@@ -5675,8 +6209,12 @@ impl ColkeApp {
         if let Some(addr) = do_connect {
             self.trigger_wireless_connect(addr);
         }
+        if let Some(serial) = do_usb_to_wifi {
+            self.trigger_enable_wifi_from_usb(serial);
+        }
         if close {
             self.show_wireless_modal = false;
+            self.stop_qr_pairing_session();
         }
     }
 
@@ -7651,7 +8189,7 @@ impl eframe::App for ColkeApp {
                                 .color(c.accent),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("×").clicked() {
                                 self.show_console = false;
                             }
                             if ui.small_button(tr(lang, "Bersihkan", "Clear")).clicked() {
@@ -7786,7 +8324,7 @@ impl eframe::App for ColkeApp {
                                     |ui| {
                                         if !upd.force_update {
                                             if ui
-                                                .small_button("✕")
+                                                .small_button("×")
                                                 .on_hover_text(tr(
                                                     lang,
                                                     "Tutup sesi ini",
@@ -7864,7 +8402,7 @@ impl eframe::App for ColkeApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.small_button("×").clicked() {
                                             self.toast = None;
                                         }
                                     },

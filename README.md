@@ -9,7 +9,7 @@
 
 > **Bahasa Indonesia:** Aplikasi desktop ringan (100% Rust) untuk mengecek kesiapan debloat **HP Android, Tablet, STB / Android TV, hingga Car Head Unit (Android 14 · 9"/10")**, menghapus iklan/game/bloatware secara aman tanpa root, dilengkapi **Adaptive Device Preview + Live Remote & `scrcpy`**, **Car Head Unit Critical Shield**, menu **`Help / Panduan`**, **7 Tools Performa**, **Victory KPI *"Anda Menang Banyak!!"***, auto-backup `.apk`, dan **1-click restore**.
 
-**Quick Links:** [Download Releases (v1.7.2)](https://github.com/agusiriawan/colkeapp/releases) • [Community Presets](community-presets/) • [Supported Devices](SUPPORTED_DEVICES.md) • [Changelog](CHANGELOG.md) • [Contributing](CONTRIBUTING.md) • [Report Bug / Request Preset](https://github.com/agusiriawan/colkeapp/issues)
+**Quick Links:** [Download Releases (v1.7.3)](https://github.com/agusiriawan/colkeapp/releases) • [Community Presets](community-presets/) • [Supported Devices](SUPPORTED_DEVICES.md) • [Changelog](CHANGELOG.md) • [Contributing](CONTRIBUTING.md) • [Report Bug / Request Preset](https://github.com/agusiriawan/colkeapp/issues)
 
 ---
 

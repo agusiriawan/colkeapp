@@ -9,9 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>com.colkeapp.android-debloater</string>
     <key>CFBundleVersion</key>
-    <string>1.7.2</string>
+    <string>1.7.3</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.7.2</string>
+    <string>1.7.3</string>
     <key>CFBundleExecutable</key>
     <string>ColkeApp</string>
     <key>CFBundleIconFile</key>

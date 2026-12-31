@@ -13,6 +13,7 @@ mod stb_ssh;
 mod supported_devices;
 mod telemetry;
 mod ui;
+mod wireless_qr;
 
 use adb::AdbClient;
 use app::ColkeApp;

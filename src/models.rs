@@ -69,22 +69,56 @@ pub struct AdbDeviceSummary {
     pub transport_id: Option<String>,
 }
 
+/// Detects whether an ADB serial represents a wireless/TCP connection — including both
+/// classic `IP:PORT` addresses and Android 11–16 mDNS auto-connect serials
+/// (`adb-<serial>-<rand>._adb-tls-connect._tcp`).
+pub fn is_wireless_serial(serial: &str) -> bool {
+    serial.contains(':')
+        || serial.contains("_adb-tls-connect")
+        || serial.contains("_adb-tls-pairing")
+        || serial.contains("._tcp")
+}
+
+/// Compact display form for an ADB serial so verbose mDNS service names
+/// (`adb-597DYL7X5DYDTGNZ-GiobcV._adb-tls-connect._tcp`) stay clean in narrow panels.
+pub fn compact_serial_label(serial: &str) -> String {
+    let s = serial.trim();
+    if let Some(prefix) = s.strip_suffix("._adb-tls-connect._tcp") {
+        let short = prefix.strip_prefix("adb-").unwrap_or(prefix);
+        let core = short.split('-').next().unwrap_or(short);
+        return format!("{core} (mDNS)");
+    }
+    if s.chars().count() > 22 {
+        let head: String = s.chars().take(19).collect();
+        return format!("{head}...");
+    }
+    s.to_string()
+}
+
 impl AdbDeviceSummary {
     pub fn display_name(&self) -> String {
-        let wireless = if self.serial.contains(':') {
-            " [Wi-Fi]"
-        } else {
-            ""
-        };
+        let wireless = if self.is_wireless() { " [Wi-Fi]" } else { "" };
+        let short_ser = compact_serial_label(&self.serial);
         match (&self.model, &self.device_codename) {
-            (Some(m), Some(d)) => format!("{m} ({d}){wireless} [{}]", self.serial),
-            (Some(m), None) => format!("{m}{wireless} [{}]", self.serial),
-            _ => format!("{}{wireless}", self.serial),
+            (Some(m), Some(d)) => format!("{m} ({d}){wireless} [{short_ser}]"),
+            (Some(m), None) => format!("{m}{wireless} [{short_ser}]"),
+            _ => format!("{short_ser}{wireless}"),
+        }
+    }
+
+    /// Ultra-compact title for the left device-stage selector ComboBox (prevents horizontal overflow
+    /// across macOS, Windows, and Linux DPI scales).
+    pub fn stage_dropdown_label(&self) -> String {
+        let wireless = if self.is_wireless() { " [Wi-Fi]" } else { "" };
+        match (&self.model, &self.device_codename) {
+            (Some(m), Some(d)) => format!("{m} ({d}){wireless}"),
+            (Some(m), None) => format!("{m}{wireless}"),
+            _ => format!("{}{wireless}", compact_serial_label(&self.serial)),
         }
     }
 
     pub fn is_wireless(&self) -> bool {
-        self.serial.contains(':')
+        is_wireless_serial(&self.serial)
     }
 }
 

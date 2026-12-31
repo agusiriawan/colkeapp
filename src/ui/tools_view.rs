@@ -1206,7 +1206,7 @@ fn render_media_cleaner(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: 
                             "Search folder / filename...",
                         )),
                 );
-                if !app.media_search.is_empty() && ui.small_button("✕").clicked() {
+                if !app.media_search.is_empty() && ui.small_button("×").clicked() {
                     app.media_search.clear();
                 }
 
@@ -1894,7 +1894,7 @@ fn render_apk_manager(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, lang: La
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.small_button("×").clicked() {
                                             remove_idx = Some(idx);
                                         }
                                     },

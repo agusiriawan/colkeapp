@@ -304,7 +304,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                             "Search package, app label, GetApps, Palm Store...",
                         )),
                 );
-                if !app.search_query.is_empty() && ui.small_button("✕").clicked() {
+                if !app.search_query.is_empty() && ui.small_button("×").clicked() {
                     app.search_query.clear();
                 }
 

@@ -144,6 +144,128 @@ impl AdbClient {
         }
     }
 
+    /// Android 11+ Wireless Debugging QR Code pairing (`adb pair IP:PORT <qr_password>`).
+    /// Unlike manual 6-digit codes, QR pairing passwords are random alphanumeric strings.
+    pub fn pair_wireless_qr(&self, host_port: &str, password: &str) -> Result<String, String> {
+        let addr = validate_wireless_endpoint(host_port, false)?;
+        let pass = password.trim();
+        if pass.is_empty() || pass.chars().any(char::is_whitespace) {
+            return Err("Password QR pairing tidak valid.".into());
+        }
+        let out = self.run(&["pair", &addr, pass])?;
+        if out.to_lowercase().contains("successfully paired") {
+            Ok(out.trim().to_string())
+        } else {
+            Err(out.trim().to_string())
+        }
+    }
+
+    /// Checks whether the active ADB binary supports mDNS discovery (required for QR pairing).
+    pub fn check_mdns_available(&self) -> Result<String, String> {
+        let out = self.run(&["mdns", "check"])?;
+        let trimmed = out.trim();
+        let low = trimmed.to_lowercase();
+        if low.contains("mdns daemon version")
+            || low.contains("openscreen")
+            || low.contains("bonjour")
+        {
+            Ok(trimmed.to_string())
+        } else {
+            Err(format!(
+                "ADB mDNS belum aktif ({trimmed}). Gunakan tombol 'Unduh ADB' untuk memasang Google Platform-Tools terbaru."
+            ))
+        }
+    }
+
+    /// After `adb pair` succeeds, polls `adb devices -l` and `adb mdns services` for up to 7s
+    /// to automatically discover and connect to the phone's `_adb-tls-connect._tcp` port
+    /// (fixing the common HyperOS / Android 11–16 issue where pairing succeeds but the connect port differs).
+    pub fn auto_connect_after_pair(&self, target_ip: &str) -> Result<String, String> {
+        let ip_clean = target_ip.trim().trim_matches(|c| c == '[' || c == ']');
+        for _ in 0..14 {
+            // 1. Check if ADB already auto-connected the wireless device via mDNS.
+            if let Ok(devs) = self.list_devices()
+                && let Some(dev) = devs.iter().find(|d| {
+                    d.state == AdbConnectionState::Device
+                        && (d.serial.starts_with(&format!("{ip_clean}:"))
+                            || d.serial.starts_with(&format!("[{ip_clean}]:"))
+                            || d.serial.contains("_adb-tls-connect"))
+                })
+            {
+                return Ok(format!("Terhubung otomatis ({})", dev.display_name()));
+            }
+
+            // 2. Discover `_adb-tls-connect._tcp` matching the same device IP and connect.
+            if let Ok(services) = self.discover_mdns_services()
+                && let Some(conn) = services.iter().find(|s| {
+                    !s.is_pairing
+                        && (s.addr.starts_with(&format!("{ip_clean}:"))
+                            || s.addr.starts_with(&format!("[{ip_clean}]:")))
+                })
+                && let Ok(msg) = self.connect_wireless(&conn.addr)
+            {
+                return Ok(msg);
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+
+        Err(format!(
+            "Pairing sukses! Jika belum terhubung otomatis, masukkan Port dari layar utama Wireless Debugging (IP: {ip_clean}) di Langkah B."
+        ))
+    }
+
+    /// Switches a currently USB-connected device to Wi-Fi ADB (`adb tcpip 5555`) and connects
+    /// automatically over the local Wi-Fi IP — ideal fallback for Xiaomi HyperOS or routers blocking mDNS.
+    pub fn enable_wifi_adb_from_usb(&self, usb_serial: &str) -> Result<String, String> {
+        let wlan_ip = self.detect_device_wifi_ip(usb_serial)?;
+        let tcpip_out = self.run(&["-s", usb_serial, "tcpip", "5555"])?;
+        let low = tcpip_out.to_lowercase();
+        if low.contains("error") || low.contains("failed") {
+            return Err(format!(
+                "Gagal menjalankan adb tcpip 5555: {}",
+                tcpip_out.trim()
+            ));
+        }
+
+        let target = format!("{wlan_ip}:5555");
+        let mut last_err = String::new();
+        for attempt in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+                1200
+            } else {
+                900
+            }));
+            match self.connect_wireless(&target) {
+                Ok(msg) => {
+                    return Ok(format!("{msg} — kabel USB sekarang boleh dilepas!"));
+                }
+                Err(e) => {
+                    last_err = e;
+                }
+            }
+        }
+        Err(format!(
+            "adb tcpip 5555 aktif di {target}, namun koneksi otomatis gagal ({last_err}). Pastikan HP & Mac/PC di Wi-Fi yang sama lalu klik Hubungkan ke {target}."
+        ))
+    }
+
+    /// Reads the device's current Wi-Fi IPv4 address over ADB shell.
+    pub fn detect_device_wifi_ip(&self, serial: &str) -> Result<String, String> {
+        for args in [
+            &["ip", "-f", "inet", "addr", "show", "wlan0"][..],
+            &["ip", "route"][..],
+            &["getprop", "dhcp.wlan0.ipaddress"][..],
+        ] {
+            if let Ok(out) = self.shell(serial, args)
+                && let Some(ip) = parse_wlan_ipv4(&out)
+            {
+                return Ok(ip);
+            }
+        }
+        Err("Tidak menemukan IP Wi-Fi di perangkat. Pastikan Wi-Fi HP aktif dan terhubung ke router yang sama dengan komputer.".into())
+    }
+
     /// Connect to Wireless ADB (`adb connect IP:PORT`).
     /// Accepts bare LAN IPs (e.g. `192.168.43.88` on Car Head Units / STBs) and defaults to `:5555`.
     pub fn connect_wireless(&self, host_port: &str) -> Result<String, String> {
@@ -641,12 +763,25 @@ impl AdbClient {
             });
         }
 
-        let pm_probe = self
-            .shell(&summary.serial, &["pm", "path", "--user", "0", "android"])
-            .ok()
-            .filter(|out| !pm_output_has_shell_exception(out) && out.contains("package:"))
-            .map(Ok)
-            .unwrap_or_else(|| self.shell(&summary.serial, &["pm", "path", "android"]));
+        // Probe Android Package Manager (`pm`) across OEM quirks:
+        // On some Samsung One UI Android 10/11 devices (SM-P205, SM-A750GN — Metri Issue #11),
+        // `pm path android` returns empty/restricted while `pm path com.android.settings` and
+        // `pm list packages --user 0` succeed cleanly with 350+ packages.
+        let pm_probe = [
+            &["pm", "path", "--user", "0", "android"][..],
+            &["pm", "path", "android"][..],
+            &["pm", "path", "com.android.settings"][..],
+            &["pm", "list", "packages", "--user", "0"][..],
+            &["pm", "list", "packages"][..],
+        ]
+        .into_iter()
+        .find_map(|args| {
+            self.shell(&summary.serial, args)
+                .ok()
+                .filter(|out| !pm_output_has_shell_exception(out) && out.contains("package:"))
+                .map(Ok)
+        })
+        .unwrap_or_else(|| self.shell(&summary.serial, &["pm", "path", "android"]));
 
         match pm_probe {
             Ok(out) if out.contains("package:") => {
@@ -3536,6 +3671,53 @@ pub fn validate_pairing_code(code: &str) -> Result<String, String> {
     }
 }
 
+/// Extracts the first non-loopback IPv4 address from Android `ip addr show wlan0`,
+/// `ip route`, or `getprop dhcp.wlan0.ipaddress` output.
+pub fn parse_wlan_ipv4(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // `inet 192.168.1.42/24 brd ...`
+        if let Some(rest) = trimmed.strip_prefix("inet ")
+            && let Some(cidr) = rest.split_whitespace().next()
+        {
+            let ip = cidr.split('/').next().unwrap_or("");
+            if is_valid_lan_ipv4(ip) {
+                return Some(ip.to_string());
+            }
+        }
+        // `192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.42`
+        if let Some(pos) = trimmed.find(" src ") {
+            let after = &trimmed[pos + 5..];
+            if let Some(ip) = after.split_whitespace().next()
+                && is_valid_lan_ipv4(ip)
+            {
+                return Some(ip.to_string());
+            }
+        }
+        // Plain IP from getprop
+        if is_valid_lan_ipv4(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+fn is_valid_lan_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let nums: Vec<u8> = match parts.iter().map(|p| p.parse::<u8>()).collect() {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    // Reject 0.x.x.x and 127.x.x.x loopback
+    nums[0] != 0 && nums[0] != 127
+}
+
 /// Parses `adb mdns services` stdout into structured nearby Wireless Debugging targets.
 pub fn parse_mdns_services(output: &str) -> Vec<MdnsAdbService> {
     let mut out = Vec::new();
@@ -3776,6 +3958,7 @@ pub fn should_fallback_to_disable(output: &str) -> bool {
         || lower.contains("only root can delete")
         || lower.contains("only root can")
         || lower.contains("cannot uninstall system")
+        || lower.contains("shell cannot change component state")
 }
 
 #[cfg(test)]
@@ -3959,6 +4142,9 @@ Current Device Policy Manager state:
         assert!(should_fallback_to_disable("Failure: package is protected"));
         assert!(should_fallback_to_disable(
             "Failure [only root can delete system app for a particular user]"
+        ));
+        assert!(should_fallback_to_disable(
+            "java.lang.SecurityException: Shell cannot change component state for null to 3"
         ));
         assert!(!should_fallback_to_disable("Success"));
         assert!(!should_fallback_to_disable("Failure [not installed for 0]"));
@@ -4246,5 +4432,15 @@ studio-99123\t_adb-tls-pairing._tcp.\t192.168.1.25:37421
         assert_eq!(svcs[0].addr, "192.168.1.25:41283");
         assert!(svcs[1].is_pairing);
         assert_eq!(svcs[1].addr, "192.168.1.25:37421");
+
+        assert_eq!(
+            parse_wlan_ipv4("    inet 192.168.1.88/24 brd 192.168.1.255 scope global wlan0"),
+            Some("192.168.1.88".to_string())
+        );
+        assert_eq!(
+            parse_wlan_ipv4("10.26.70.0/24 dev wlan0 proto kernel scope link src 10.26.70.55"),
+            Some("10.26.70.55".to_string())
+        );
+        assert_eq!(parse_wlan_ipv4("127.0.0.1"), None);
     }
 }

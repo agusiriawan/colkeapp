@@ -1,6 +1,6 @@
 [package]
 name = "colke-app"
-version = "1.7.2"
+version = "1.7.3"
 edition = "2024"
 description = "ColkeApp — Open-Source Cross-Platform Android Debloater Desktop App (Pure Rust)"
 license = "MIT"
@@ -25,6 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+qrcode = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3

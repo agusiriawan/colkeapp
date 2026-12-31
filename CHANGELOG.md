@@ -2,6 +2,26 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.7.3] - 2026-12-31
+
+### Added
+- **Wireless ADB QR Code Pairing (`WIFI:T:ADB;S:...;P:...;;`) + Auto-Connect (`src/wireless_qr.rs`, `src/adb.rs`, `src/app.rs`)**:
+  - Tab baru **`QR Code (Scan dari HP)`** di modal **Wi-Fi ADB** untuk Android 11–16 (teruji langsung di Xiaomi 13T / HyperOS): scan QR dari *Wireless Debugging → Pair device with QR code*, ColkeApp otomatis menangkap broadcast mDNS, menjalankan `adb pair`, lalu otomatis mencari port `_adb-tls-connect._tcp` dan **langsung terhubung tanpa mengetik IP maupun port**.
+  - Pairing manual 6-digit kini juga otomatis mencari & menghubungkan ke port Wireless Debugging setelah pairing sukses.
+  - Tombol cepat 1-klik **`USB → Wi-Fi (5555)`** (`adb tcpip 5555` + deteksi IP Wi-Fi otomatis) untuk perangkat yang terhubung via USB ketika router memblokir mDNS / AP Isolation.
+
+### Fixed
+- **Layout Panel Kiri Device Tidak Lagi Terpotong di macOS, Windows & Linux (`src/ui/phone_stage.rs`, `src/models.rs`)**:
+  - Mengunci lebar panel sebelum merender pemilih perangkat dengan `.truncate()` + label serial ringkas `stage_dropdown_label()`, serta menambahkan `compute_stage_chassis_size()` dan `ScrollArea::vertical` agar seluruh 4 frame perangkat (**HP, Tablet, STB, Car Head Unit**) selalu simetris dan utuh di macOS, Windows (termasuk DPI 125%/150% & 768p), maupun Linux.
+- **Deteksi Koneksi Wi-Fi mDNS (`_adb-tls-connect._tcp`) (`src/models.rs`, `src/ui/phone_stage.rs`, `src/ui/device_view.rs`)**:
+  - Serial wireless mDNS kini dikenali oleh `is_wireless_serial()` sehingga status menampilkan **`WI-FI CONNECTED`** + ikon gelombang Wi-Fi & badge **`WI-FI ADB`** (bukan `USB CONNECTED` / `USB ADB`).
+- **Filter Preset 1-Click Smart Clean & Glyph Lintas Platform (`src/app.rs`, `src/ui/*.rs`)**:
+  - Preset `Car Head Unit` & `STB` tidak lagi direkomendasikan pada Smartphone/Tablet.
+  - Mengganti glyph `✕` (`U+2715`) menjadi `×` (`U+00D7`) agar tombol tutup tampil tajam tanpa kotak kosong di macOS, Windows, dan Linux.
+- **Perbaikan 2 Issue Telemetri Samsung One UI (`src/adb.rs`, Metri Issues `#11` & `#19`)**:
+  - Menambahkan fallback probe `pm path com.android.settings` & `pm list packages --user 0` pada pemeriksaan awal agar Samsung One UI Android 10/11 (`SM-P205`, `SM-A750GN`) tidak salah ditandai `Unsupported` (`#11`).
+  - Menambahkan deteksi `Shell cannot change component state` ke fallback 3-tier otomatis agar `com.samsung.android.game.gamehome` di Samsung One UI 5.1+ otomatis beralih ke Soft-Freeze aman (`#19`).
+
 ## [1.7.2] - 2026-12-31
 
 ### Added

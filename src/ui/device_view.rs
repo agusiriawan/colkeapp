@@ -1,6 +1,6 @@
 use crate::app::{ActiveTab, ColkeApp, PackageFilter, PhoneStageMode, SetupBrand, ToolsSubTab};
 use crate::i18n::{Language, tr};
-use crate::models::{AdbConnectionState, CheckLevel, SafetyTier, format_bytes};
+use crate::models::{AdbConnectionState, CheckLevel, SafetyTier, format_bytes, is_wireless_serial};
 use crate::ui::{
     DeckCardSpec, ThemeColors, ToolIconKind, badge, card_frame, check_colors, compat_colors,
     deck_card, kpi_view, primary_button, section_kicker, subtle_card_frame, tool_icon,
@@ -462,7 +462,7 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                                     |ui| {
                                         badge(
                                             ui,
-                                            if info.serial.contains(':') {
+                                            if is_wireless_serial(&info.serial) {
                                                 "WI-FI ADB"
                                             } else {
                                                 "USB ADB"
