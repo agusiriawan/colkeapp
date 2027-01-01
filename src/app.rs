@@ -627,6 +627,52 @@ impl BugReportCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackCategory {
+    FeatureRequest,
+    DeviceRequest,
+    UxImprovement,
+    Praise,
+    BugHint,
+    Other,
+}
+
+impl FeedbackCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FeatureRequest => "feature_request",
+            Self::DeviceRequest => "device_request",
+            Self::UxImprovement => "ux_improvement",
+            Self::Praise => "praise",
+            Self::BugHint => "bug_hint",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::FeatureRequest => tr(lang, "Saran Fitur Baru", "New Feature Request"),
+            Self::DeviceRequest => tr(
+                lang,
+                "Request Dukungan HP / ROM / STB",
+                "Device / ROM / STB Support Request",
+            ),
+            Self::UxImprovement => tr(lang, "Peningkatan Tampilan / UX", "UI / UX Improvement"),
+            Self::Praise => tr(
+                lang,
+                "Testimoni / Review Positif",
+                "Review / Positive Feedback",
+            ),
+            Self::BugHint => tr(
+                lang,
+                "Kendala / Pengalaman Kurang Nyaman",
+                "Issue / Friction",
+            ),
+            Self::Other => tr(lang, "Masukan Lainnya", "Other Suggestion"),
+        }
+    }
+}
+
 pub struct PendingActionModal {
     pub title: String,
     pub preset_name: Option<String>,
@@ -899,10 +945,13 @@ pub struct ColkeApp {
     auto_prompted_update_tag: Option<String>,
     pending_auto_update_modal: bool,
 
-    // Metri Bug Tracker & Telemetry UI state
+    // Metri Bug Tracker & User Feedback UI state
     pub show_bug_report_modal: bool,
     pub bug_report_is_feedback: bool,
     pub bug_report_category: BugReportCategory,
+    pub feedback_category: FeedbackCategory,
+    pub feedback_rating: u8,
+    pub feedback_contact: String,
     pub bug_report_title: String,
     pub bug_report_message: String,
     pub bug_report_include_device: bool,
@@ -1039,7 +1088,7 @@ impl ColkeApp {
             selected_media_paths: BTreeSet::new(),
             pending_media_modal: None,
             last_media_result: None,
-            experimental_unlocked: false,
+            experimental_unlocked: true,
             experimental_subtab: ExperimentalSubTab::AndroidRom,
             experimental_profile: None,
             experimental_rom_report: None,
@@ -1096,6 +1145,9 @@ impl ColkeApp {
             show_bug_report_modal: false,
             bug_report_is_feedback: false,
             bug_report_category: BugReportCategory::Debloat,
+            feedback_category: FeedbackCategory::FeatureRequest,
+            feedback_rating: 5,
+            feedback_contact: String::new(),
             bug_report_title: String::new(),
             bug_report_message: String::new(),
             bug_report_include_device: true,
@@ -1228,28 +1280,26 @@ impl ColkeApp {
         if title.is_empty() {
             return;
         }
+        let is_fb = self.bug_report_is_feedback;
         let message = self.bug_report_message.trim().to_string();
-        let event_type = if self.bug_report_is_feedback {
-            "feedback"
-        } else {
-            "error"
-        };
-        let severity = if self.bug_report_is_feedback {
-            "info"
-        } else {
-            "error"
-        };
-        let error_code = if self.bug_report_is_feedback {
+        let event_type = if is_fb { "feedback" } else { "error" };
+        let severity = if is_fb { "info" } else { "error" };
+        let error_code = if is_fb {
             "USER_FEEDBACK".to_string()
         } else {
             "USER_BUG_REPORT".to_string()
+        };
+        let category_str = if is_fb {
+            self.feedback_category.as_str()
+        } else {
+            self.bug_report_category.as_str()
         };
         let device = if self.bug_report_include_device {
             self.current_device_telemetry()
         } else {
             None
         };
-        let stack_trace = if self.bug_report_include_logs && !self.logs.is_empty() {
+        let stack_trace = if !is_fb && self.bug_report_include_logs && !self.logs.is_empty() {
             let start = self.logs.len().saturating_sub(25);
             self.logs[start..].join("\n")
         } else {
@@ -1257,12 +1307,12 @@ impl ColkeApp {
         };
 
         let mut tags = vec![
-            if self.bug_report_is_feedback {
+            if is_fb {
                 "feedback".into()
             } else {
                 "bug-report".into()
             },
-            self.bug_report_category.as_str().into(),
+            category_str.into(),
         ];
         if let Some(d) = &device
             && !d.brand.is_empty()
@@ -1270,24 +1320,37 @@ impl ColkeApp {
             tags.push(d.brand.to_lowercase());
         }
 
+        let payload_val = if is_fb {
+            json!({
+                "source": "feedback_modal",
+                "feedback_category": self.feedback_category.as_str(),
+                "rating": self.feedback_rating.clamp(1, 5),
+                "contact": self.feedback_contact.trim(),
+                "active_tab": format!("{:?}", self.active_tab),
+                "included_device": self.bug_report_include_device,
+            })
+        } else {
+            json!({
+                "source": "manual_report_modal",
+                "active_tab": format!("{:?}", self.active_tab),
+                "included_logs": self.bug_report_include_logs,
+                "included_device": self.bug_report_include_device,
+            })
+        };
+
         let serials_owned = self.known_serials_owned();
         let serial_refs: Vec<&str> = serials_owned.iter().map(String::as_str).collect();
         let event = TelemetryReportBuilder {
             event_type,
             severity,
-            category: self.bug_report_category.as_str(),
+            category: category_str,
             error_code,
             title,
             message,
             stack_trace,
             device,
             tags,
-            payload: Some(json!({
-                "source": "manual_report_modal",
-                "active_tab": format!("{:?}", self.active_tab),
-                "included_logs": self.bug_report_include_logs,
-                "included_device": self.bug_report_include_device,
-            })),
+            payload: Some(payload_val),
         }
         .build(
             &self.settings.telemetry_install_id,
@@ -2743,19 +2806,38 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("UAD-ng sync failed: {e}"));
+                            let offline = is_expected_internet_offline_error(&e);
                             self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "error",
-                                severity: "warning",
+                                event_type: if offline { "diagnostic" } else { "error" },
+                                severity: if offline { "info" } else { "warning" },
                                 category: "uad_sync",
-                                error_code: "UAD_SYNC_FAILED".into(),
-                                title: "UAD-ng community database sync failed".into(),
+                                error_code: if offline {
+                                    "UAD_SYNC_OFFLINE".into()
+                                } else {
+                                    "UAD_SYNC_FAILED".into()
+                                },
+                                title: if offline {
+                                    "UAD-ng sync skipped (host offline / DNS unreachable)".into()
+                                } else {
+                                    "UAD-ng community database sync failed".into()
+                                },
                                 message: e.clone(),
                                 stack_trace: String::new(),
                                 device: self.current_device_telemetry(),
                                 tags: vec!["uad".into(), "network".into()],
-                                payload: None,
+                                payload: Some(json!({ "offline": offline })),
                             });
-                            self.toast = Some((e, c.red));
+                            let toast_msg = if offline {
+                                tr(
+                                    self.settings.language,
+                                    "Tidak ada koneksi internet untuk sinkronisasi UAD-ng — menggunakan database bawaan ColkeApp.",
+                                    "No internet connection for UAD-ng sync — continuing with ColkeApp built-in database.",
+                                )
+                                .to_string()
+                            } else {
+                                e
+                            };
+                            self.toast = Some((toast_msg, if offline { c.amber } else { c.red }));
                         }
                     }
                 }
@@ -3613,6 +3695,18 @@ impl ColkeApp {
                         }
 
                         if succeeded > 0 {
+                            let removed_packages: Vec<String> = results
+                                .iter()
+                                .filter(|r| {
+                                    r.success
+                                        && matches!(
+                                            r.action,
+                                            DebloatAction::UninstallUser0 | DebloatAction::Disable
+                                        )
+                                })
+                                .map(|r| r.package_name.clone())
+                                .take(50)
+                                .collect();
                             self.emit_telemetry(TelemetryReportBuilder {
                                 event_type: "feature",
                                 severity: "info",
@@ -3633,6 +3727,7 @@ impl ColkeApp {
                                     "backed_up_apks": backed_up_apks,
                                     "reclaimed_mb": bytes_freed / (1024 * 1024),
                                     "duration_ms": duration_ms as u64,
+                                    "removed_packages": removed_packages,
                                 })),
                             });
                         }
@@ -3952,32 +4047,47 @@ impl ColkeApp {
                     self.bug_report_sending = false;
                     match res {
                         Ok(receipt) => {
+                            let was_feedback =
+                                self.bug_report_is_feedback || receipt.feedback_id > 0;
                             self.log(format!(
-                                "Bug report delivered to Metri (event #{}, issue #{}).",
-                                receipt.event_id, receipt.issue_id
+                                "{} delivered to Metri (event #{}, issue #{}, feedback #{}).",
+                                if was_feedback {
+                                    "User feedback"
+                                } else {
+                                    "Bug report"
+                                },
+                                receipt.event_id,
+                                receipt.issue_id,
+                                receipt.feedback_id
                             ));
                             self.bug_report_title.clear();
                             self.bug_report_message.clear();
+                            self.feedback_contact.clear();
                             self.show_bug_report_modal = false;
-                            let suffix = if receipt.event_id > 0 {
+                            let suffix = if was_feedback && receipt.feedback_id > 0 {
+                                format!(" (#{})", receipt.feedback_id)
+                            } else if receipt.event_id > 0 {
                                 format!(" (Event #{})", receipt.event_id)
                             } else {
                                 String::new()
                             };
-                            self.toast = Some((
-                                format!(
-                                    "{}{suffix}",
-                                    tr(
-                                        self.settings.language,
-                                        "Terima kasih! Laporan terkirim ke Bug Tracker Metri",
-                                        "Thank you! Report delivered to Metri Bug Tracker"
-                                    )
-                                ),
-                                c.green,
-                            ));
+                            let base_msg = if was_feedback {
+                                tr(
+                                    self.settings.language,
+                                    "Terima kasih! Masukan Anda sudah diterima tim ColkeApp",
+                                    "Thank you! Your feedback has been received by the ColkeApp team",
+                                )
+                            } else {
+                                tr(
+                                    self.settings.language,
+                                    "Terima kasih! Laporan terkirim ke Bug Tracker Metri",
+                                    "Thank you! Report delivered to Metri Bug Tracker",
+                                )
+                            };
+                            self.toast = Some((format!("{base_msg}{suffix}"), c.green));
                         }
                         Err(e) => {
-                            self.log(format!("Bug report delivery failed: {e}"));
+                            self.log(format!("Feedback/bug delivery failed: {e}"));
                             self.toast = Some((e, c.red));
                         }
                     }
@@ -4569,45 +4679,10 @@ impl ColkeApp {
     // ==================== EXPERIMENTAL (SOC / KERNEL / CUSTOM ROM) ====================
 
     pub fn toggle_experimental_mode(&mut self) {
-        let c = self.colors();
-        let lang = self.settings.language;
-        let shortcut = if cfg!(target_os = "macos") {
-            "Cmd+Shift+X"
-        } else {
-            "Ctrl+Shift+X"
-        };
         let (next_unlocked, next_tab) =
             toggle_experimental_state(self.experimental_unlocked, self.active_tab);
         self.experimental_unlocked = next_unlocked;
         self.active_tab = next_tab;
-
-        if self.experimental_unlocked {
-            self.log(format!(
-                "Developer preview enabled via {shortcut}: Experimental tab unlocked."
-            ));
-            self.toast = Some((
-                format!(
-                    "{} ({shortcut})",
-                    tr(
-                        lang,
-                        "Mode Developer: Menu Experimental dibuka — tekan lagi untuk menyembunyikan",
-                        "Developer Mode: Experimental menu unlocked — press again to hide"
-                    )
-                ),
-                c.amber,
-            ));
-        } else {
-            self.log("Experimental tab hidden.");
-            self.toast = Some((
-                tr(
-                    lang,
-                    "Menu Experimental disembunyikan.",
-                    "Experimental menu hidden.",
-                )
-                .into(),
-                c.muted,
-            ));
-        }
     }
 
     pub fn trigger_experimental_probe(&mut self) {
@@ -7563,19 +7638,33 @@ impl ColkeApp {
         let mut close = false;
         let mut send_now = false;
 
-        egui::Window::new(tr(
-            lang,
-            "Laporkan Bug / Kirim Feedback (Metri)",
-            "Report Bug / Send Feedback (Metri)",
-        ))
+        let win_title = if self.bug_report_is_feedback {
+            tr(
+                lang,
+                "Masukan & Saran Pengguna (ColkeApp)",
+                "User Feedback & Feature Suggestions (ColkeApp)",
+            )
+        } else {
+            tr(
+                lang,
+                "Laporkan Bug / Error (Metri)",
+                "Report Bug / Error (Metri)",
+            )
+        };
+
+        egui::Window::new(win_title)
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(540.0)
+        .default_width(560.0)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                badge(ui, "METRI BUG TRACKER", c.accent, c.blue_bg);
+                if self.bug_report_is_feedback {
+                    badge(ui, tr(lang, "MASUKAN PENGGUNA", "USER FEEDBACK"), c.green, c.green_bg);
+                } else {
+                    badge(ui, "METRI BUG TRACKER", c.accent, c.blue_bg);
+                }
                 ui.label(
                     RichText::new(telemetry::resolve_base_url())
                         .monospace()
@@ -7613,41 +7702,121 @@ impl ColkeApp {
                 );
                 ui.selectable_value(
                     &mut self.bug_report_is_feedback,
-                    false,
-                    tr(lang, "Laporkan Bug / Error", "Bug / Error Report"),
+                    true,
+                    tr(lang, "Masukan / Saran Fitur", "Feedback / Feature Request"),
                 );
                 ui.selectable_value(
                     &mut self.bug_report_is_feedback,
-                    true,
-                    tr(lang, "Saran / Request Fitur", "Feedback / Feature Request"),
+                    false,
+                    tr(lang, "Laporkan Bug / Error", "Bug / Error Report"),
                 );
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr(lang, "Kategori:", "Category:"))
-                        .size(12.0)
-                        .color(c.text_secondary),
-                );
-                egui::ComboBox::from_id_salt("bug_report_category_cb")
-                    .width(240.0)
-                    .selected_text(self.bug_report_category.label(lang))
-                    .show_ui(ui, |ui| {
-                        for cat in [
-                            BugReportCategory::Debloat,
-                            BugReportCategory::Adb,
-                            BugReportCategory::WirelessAdb,
-                            BugReportCategory::Restore,
-                            BugReportCategory::Tools,
-                            BugReportCategory::DeviceCheck,
-                            BugReportCategory::Ui,
-                            BugReportCategory::Other,
-                        ] {
-                            ui.selectable_value(&mut self.bug_report_category, cat, cat.label(lang));
-                        }
+            if self.bug_report_is_feedback {
+                // Interactive 1..5 Star Rating Row
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr(lang, "Penilaian Anda:", "Your Rating:"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(c.text),
+                            );
+                            for star in 1u8..=5 {
+                                let filled = star <= self.feedback_rating;
+                                let btn = egui::Button::new(
+                                    RichText::new(if filled { "★" } else { "☆" })
+                                        .size(18.0)
+                                        .color(if filled { c.amber } else { c.muted }),
+                                )
+                                .fill(if filled {
+                                    c.amber_bg
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if filled { c.amber_border } else { c.border },
+                                ))
+                                .corner_radius(CornerRadius::same(6));
+                                if ui.add(btn).clicked() {
+                                    self.feedback_rating = star;
+                                }
+                            }
+                            let rating_lbl = match self.feedback_rating {
+                                1 => tr(lang, "1/5 · Perlu perbaikan", "1/5 · Needs work"),
+                                2 => tr(lang, "2/5 · Cukup", "2/5 · Fair"),
+                                3 => tr(lang, "3/5 · Bagus", "3/5 · Good"),
+                                4 => tr(lang, "4/5 · Sangat Bagus", "4/5 · Very Good"),
+                                _ => tr(lang, "5/5 · Mantap!", "5/5 · Awesome!"),
+                            };
+                            ui.label(RichText::new(rating_lbl).size(11.5).color(c.text_secondary));
+                        });
                     });
-            });
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "Kategori:", "Category:"))
+                            .size(12.0)
+                            .color(c.text_secondary),
+                    );
+                    egui::ComboBox::from_id_salt("user_feedback_category_cb")
+                        .width(260.0)
+                        .selected_text(self.feedback_category.label(lang))
+                        .show_ui(ui, |ui| {
+                            for cat in [
+                                FeedbackCategory::FeatureRequest,
+                                FeedbackCategory::DeviceRequest,
+                                FeedbackCategory::UxImprovement,
+                                FeedbackCategory::Praise,
+                                FeedbackCategory::BugHint,
+                                FeedbackCategory::Other,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.feedback_category,
+                                    cat,
+                                    cat.label(lang),
+                                );
+                            }
+                        });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "Kategori:", "Category:"))
+                            .size(12.0)
+                            .color(c.text_secondary),
+                    );
+                    egui::ComboBox::from_id_salt("bug_report_category_cb")
+                        .width(240.0)
+                        .selected_text(self.bug_report_category.label(lang))
+                        .show_ui(ui, |ui| {
+                            for cat in [
+                                BugReportCategory::Debloat,
+                                BugReportCategory::Adb,
+                                BugReportCategory::WirelessAdb,
+                                BugReportCategory::Restore,
+                                BugReportCategory::Tools,
+                                BugReportCategory::DeviceCheck,
+                                BugReportCategory::Ui,
+                                BugReportCategory::Other,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.bug_report_category,
+                                    cat,
+                                    cat.label(lang),
+                                );
+                            }
+                        });
+                });
+            }
             ui.add_space(8.0);
 
             ui.label(
@@ -7658,29 +7827,71 @@ impl ColkeApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.bug_report_title)
                     .desired_width(ui.available_width())
-                    .hint_text(tr(
-                        lang,
-                        "Contoh: Gagal uninstall aplikasi GetApps di HyperOS 3",
-                        "e.g. Failed to uninstall GetApps package on HyperOS 3",
-                    )),
+                    .hint_text(if self.bug_report_is_feedback {
+                        tr(
+                            lang,
+                            "Contoh: Tambahkan preset khusus Samsung Galaxy A55 / fitur jadwal bersih cache",
+                            "e.g. Add Samsung Galaxy A55 preset / scheduled cache clean feature",
+                        )
+                    } else {
+                        tr(
+                            lang,
+                            "Contoh: Gagal uninstall aplikasi GetApps di HyperOS 3",
+                            "e.g. Failed to uninstall GetApps package on HyperOS 3",
+                        )
+                    }),
             );
             ui.add_space(8.0);
 
             ui.label(
-                RichText::new(tr(lang, "Detail & Langkah Reproduksi", "Details & Steps to Reproduce"))
-                    .size(12.0)
-                    .strong(),
+                RichText::new(if self.bug_report_is_feedback {
+                    tr(lang, "Masukan / Saran Anda", "Your Feedback / Suggestion")
+                } else {
+                    tr(lang, "Detail & Langkah Reproduksi", "Details & Steps to Reproduce")
+                })
+                .size(12.0)
+                .strong(),
             );
             ui.add(
                 egui::TextEdit::multiline(&mut self.bug_report_message)
                     .desired_width(ui.available_width())
                     .desired_rows(4)
-                    .hint_text(tr(
-                        lang,
-                        "Ceritakan apa yang terjadi atau fitur apa yang Anda inginkan...",
-                        "Describe what happened or what feature you would like...",
-                    )),
+                    .hint_text(if self.bug_report_is_feedback {
+                        tr(
+                            lang,
+                            "Bagikan ide fitur, request HP/ROM/STB, atau pengalaman Anda menggunakan ColkeApp...",
+                            "Share feature ideas, device/ROM/STB requests, or how ColkeApp helped your device...",
+                        )
+                    } else {
+                        tr(
+                            lang,
+                            "Ceritakan apa yang terjadi atau langkah reproduksi masalah...",
+                            "Describe what happened or steps to reproduce...",
+                        )
+                    }),
             );
+
+            if self.bug_report_is_feedback {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Kontak / Akun Media Sosial (Opsional)",
+                        "Contact / Social Handle (Optional)",
+                    ))
+                    .size(11.5)
+                    .color(c.text_secondary),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.feedback_contact)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr(
+                            lang,
+                            "Opsional: @username Threads / Telegram bila ingin kami kabari saat fitur rilis",
+                            "Optional: @threads / Telegram handle if you'd like updates when shipped",
+                        )),
+                );
+            }
             ui.add_space(8.0);
 
             Frame::new()
@@ -7697,14 +7908,16 @@ impl ColkeApp {
                             "Attach phone model & OS version (anonymous, no serial number)",
                         ),
                     );
-                    ui.checkbox(
-                        &mut self.bug_report_include_logs,
-                        tr(
-                            lang,
-                            "Sertakan 25 baris log terakhir (serial, IP LAN & username otomatis disensor)",
-                            "Attach last 25 log lines (serials, LAN IPs & usernames auto-scrubbed)",
-                        ),
-                    );
+                    if !self.bug_report_is_feedback {
+                        ui.checkbox(
+                            &mut self.bug_report_include_logs,
+                            tr(
+                                lang,
+                                "Sertakan 25 baris log terakhir (serial, IP LAN & username otomatis disensor)",
+                                "Attach last 25 log lines (serials, LAN IPs & usernames auto-scrubbed)",
+                            ),
+                        );
+                    }
                 });
 
             ui.add_space(10.0);
@@ -7719,10 +7932,17 @@ impl ColkeApp {
                         && !self.bug_report_title.trim().is_empty();
                     let btn_lbl = if self.bug_report_sending {
                         tr(lang, "Mengirim...", "Sending...")
+                    } else if self.bug_report_is_feedback {
+                        tr(lang, "Kirim Masukan", "Send Feedback")
                     } else {
                         tr(lang, "Kirim Laporan", "Send Report")
                     };
-                    if primary_button(ui, &c, btn_lbl, can_send, c.accent_btn).clicked() {
+                    let btn_col = if self.bug_report_is_feedback {
+                        c.green
+                    } else {
+                        c.accent_btn
+                    };
+                    if primary_button(ui, &c, btn_lbl, can_send, btn_col).clicked() {
                         send_now = true;
                     }
                     if ui.button(tr(lang, "Batal", "Cancel")).clicked() {
@@ -7945,10 +8165,28 @@ impl eframe::App for ColkeApp {
                             true,
                             tr(
                                 lang,
-                                "Lapor bug / saran fitur ke Metri",
-                                "Report bug / feedback to Metri",
+                                "Laporkan bug / error ke Metri Bug Tracker",
+                                "Report bug / error to Metri Bug Tracker",
                             ),
                         ) {
+                            self.bug_report_is_feedback = false;
+                            self.show_bug_report_modal = true;
+                        }
+
+                        if top_util_btn(
+                            ui,
+                            &c,
+                            ToolIconKind::ChatBubble,
+                            tr(lang, "Masukan", "Feedback"),
+                            c.green,
+                            true,
+                            tr(
+                                lang,
+                                "Kirim masukan, rating, atau request fitur langsung ke tim ColkeApp",
+                                "Send feedback, rating, or feature suggestions to the ColkeApp team",
+                            ),
+                        ) {
+                            self.bug_report_is_feedback = true;
                             self.show_bug_report_modal = true;
                         }
 
@@ -8633,17 +8871,22 @@ fn is_expected_wireless_network_error(err: &str) -> bool {
         || low.contains("kode pairing")
 }
 
-fn toggle_experimental_state(unlocked: bool, current_tab: ActiveTab) -> (bool, ActiveTab) {
-    if !unlocked {
-        (true, ActiveTab::Experimental)
-    } else {
-        let next_tab = if current_tab == ActiveTab::Experimental {
-            ActiveTab::DeviceCheck
-        } else {
-            current_tab
-        };
-        (false, next_tab)
-    }
+fn is_expected_internet_offline_error(err: &str) -> bool {
+    let low = err.to_lowercase();
+    low.contains("no such host")
+        || low.contains("os error 11001")
+        || low.contains("failed to lookup address")
+        || low.contains("temporary failure in name resolution")
+        || low.contains("nodename nor servname")
+        || low.contains("dns")
+        || low.contains("network is unreachable")
+        || low.contains("timed out")
+        || low.contains("connection refused")
+        || low.contains("connection reset")
+}
+
+fn toggle_experimental_state(_unlocked: bool, _current_tab: ActiveTab) -> (bool, ActiveTab) {
+    (true, ActiveTab::Experimental)
 }
 
 /// Decides whether a silent background update check should automatically open
@@ -8740,19 +8983,19 @@ mod tests {
     }
 
     #[test]
-    fn developer_shortcut_toggles_experimental_visibility_and_tab_safely() {
-        let (unlocked, tab) = toggle_experimental_state(false, ActiveTab::DeviceCheck);
+    fn experimental_tab_stays_unlocked_and_offline_uad_errors_classified() {
+        let (unlocked, tab) = toggle_experimental_state(true, ActiveTab::DeviceCheck);
         assert!(unlocked);
         assert_eq!(tab, ActiveTab::Experimental);
 
-        // Hiding while currently on Experimental returns cleanly to DeviceCheck
-        let (unlocked2, tab2) = toggle_experimental_state(true, ActiveTab::Experimental);
-        assert!(!unlocked2);
-        assert_eq!(tab2, ActiveTab::DeviceCheck);
-
-        // Hiding while on another tab keeps the user on that tab
-        let (unlocked3, tab3) = toggle_experimental_state(true, ActiveTab::Tools);
-        assert!(!unlocked3);
-        assert_eq!(tab3, ActiveTab::Tools);
+        assert!(is_expected_internet_offline_error(
+            "Gagal mengunduh database UAD-ng: io: No such host is known. (os error 11001)"
+        ));
+        assert!(is_expected_internet_offline_error(
+            "failed to lookup address information: nodename nor servname provided"
+        ));
+        assert!(!is_expected_internet_offline_error(
+            "invalid JSON syntax at line 42"
+        ));
     }
 }

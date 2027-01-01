@@ -301,6 +301,8 @@ pub struct TelemetryIngestReceipt {
     pub event_id: i64,
     #[serde(default)]
     pub issue_id: i64,
+    #[serde(default)]
+    pub feedback_id: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -376,6 +378,7 @@ fn send_event_to_url(
             TelemetryIngestReceipt {
                 event_id: 0,
                 issue_id: 0,
+                feedback_id: 0,
             },
         );
         Ok(receipt)

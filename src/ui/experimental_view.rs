@@ -63,18 +63,12 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
                 badge(ui, "PHASE 1+2", c.green, c.green_bg);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let hide_hint = if cfg!(target_os = "macos") {
-                        tr(lang, "Sembunyikan (Cmd+Shift+X)", "Hide (Cmd+Shift+X)")
-                    } else {
-                        tr(lang, "Sembunyikan (Ctrl+Shift+X)", "Hide (Ctrl+Shift+X)")
-                    };
-                    if ui
-                        .button(tr(lang, "Sembunyikan", "Hide"))
-                        .on_hover_text(hide_hint)
-                        .clicked()
-                    {
-                        app.toggle_experimental_mode();
-                    }
+                    badge(
+                        ui,
+                        tr(lang, "TERBUKA · BETA", "UNLOCKED · BETA"),
+                        c.accent,
+                        c.blue_bg,
+                    );
                 });
             });
         });

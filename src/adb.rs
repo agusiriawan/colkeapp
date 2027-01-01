@@ -1400,6 +1400,24 @@ impl AdbClient {
                 }
             }
             Err(err) => {
+                // Idempotent success when `pm uninstall --user 0` exits non-zero with
+                // `Failure [not installed for 0]` (e.g. Samsung One UI Android 11 — Metri Issue #16).
+                if action == DebloatAction::UninstallUser0 && is_package_unknown_error(&err) {
+                    return ActionResultRecord {
+                        package_name: entry.package_name.clone(),
+                        label,
+                        action,
+                        success: true,
+                        raw_output: format!(
+                            "Sudah tidak terpasang di User 0 (already absent): {}",
+                            err.trim()
+                        ),
+                        is_system: entry.is_system,
+                        restored: false,
+                        backup_apk_dir,
+                        size_bytes: entry.apk_size_bytes,
+                    };
+                }
                 if matches!(
                     action,
                     DebloatAction::UninstallUser0 | DebloatAction::Disable

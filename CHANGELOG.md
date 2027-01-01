@@ -2,6 +2,24 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.0] - 2027-01-01
+
+### Added
+- **Menu `Eksperimental` Resmi Dibuka untuk Publik (`src/app.rs`, `src/ui/experimental_view.rs`)**:
+  - Tab **`Eksperimental` / `Experimental`** kini tampil langsung di navigasi utama tanpa perlu shortcut tersembunyi — memberi akses langsung ke **Android Custom ROM & SoC Inspector** (terhubung ke katalog resmi Metri) dan **STB Armbian Server Studio** (HG680-P / ZTE B860H, pilihan distro & Home Server stack: CasaOS, Cockpit, Dockge, OMV, 1Panel).
+- **Input Masukan & Rating Pengguna Terintegrasi (`src/app.rs`, `src/ui/about_view.rs`, `src/ui/mod.rs`)**:
+  - Tombol baru **`Masukan` / `Feedback`** di bar atas (dan tombol **`Kirim Masukan & Rating`** di *Info & Rilis*) membuka form masukan pengguna interaktif dengan **rating 1–5 bintang**, 6 kategori masukan (*Saran Fitur Baru*, *Request HP / ROM / STB*, *Peningkatan UI/UX*, *Testimoni*, *Kendala*, *Lainnya*), kolom kontak opsional (`@threads` / Telegram), dan lampiran info perangkat anonim — langsung masuk ke kotak masuk **User Feedback** di dashboard Metri.
+
+### Improved
+- **Telemetri Paket Debloat Akurat (`src/app.rs`)**:
+  - Sesi debloat yang selesai kini menyertakan daftar paket yang dibersihkan (`removed_packages`, anonim) untuk memperkaya analitik bloatware lintas merek di Metri.
+
+### Fixed
+- **Idempotent Uninstall saat `pm uninstall --user 0` Exit Non-Zero (`src/adb.rs`, Metri Issue `#16`)**:
+  - Menangani `Failure [not installed for 0]` yang dikembalikan via exit code non-zero pada Samsung One UI Android 11 (`SM-M307F`) sebagai sukses idempoten tanpa mencatat error palsu.
+- **Guard Offline untuk Sinkronisasi UAD-ng (`src/app.rs`, Metri Issue `#20`)**:
+  - Ketika komputer tidak terhubung internet / DNS gagal (`os error 11001` / `no such host`), kegagalan sinkronisasi UAD-ng dicatat sebagai diagnostik informasi (`UAD_SYNC_OFFLINE`) dan menampilkan toast ramah bahwa database bawaan tetap digunakan.
+
 ## [1.7.3] - 2026-12-31
 
 ### Added

@@ -154,6 +154,38 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.0",
+        date: "2027-01-01",
+        headline_id: "Edisi Tahun Baru 2027: Menu Eksperimental Resmi Dibuka, Masukan & Rating Pengguna, + Fix Samsung & Offline Sync",
+        headline_en: "New Year 2027 Edition: Experimental Lab Unlocked, User Feedback & Star Rating, + Samsung & Offline Sync Fixes",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Menu `Eksperimental` Resmi Dibuka untuk Publik**: tab **`Eksperimental`** kini tampil langsung di navigasi utama — akses langsung **Android Custom ROM & SoC Inspector** (terhubung ke katalog resmi Metri) serta **STB Armbian Server Studio** (HG680-P / ZTE B860H, pilihan distro & stack Home Server seperti CasaOS, Cockpit, Dockge, OMV, 1Panel).",
+                text_en: "**Public `Experimental` Lab Unlocked**: the **`Experimental`** tab is now unlocked in the main navigation bar — giving direct access to the **Android Custom ROM & SoC Inspector** (synced with Metri) and **STB Armbian Server Studio** (HG680-P / ZTE B860H with CasaOS, Cockpit, Dockge, OMV & 1Panel server stacks).",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Tombol `Masukan` & Rating Pengguna Terintegrasi**: kirim saran fitur baru, request dukungan HP/ROM/STB, testimoni, dan rating 1–5 bintang langsung dari bar atas ColkeApp (terhubung ke kotak masuk *User Feedback* Metri tanpa mencemari laporan bug).",
+                text_en: "**Dedicated User `Feedback` & Star Rating Modal**: submit feature ideas, device/ROM/STB requests, reviews, and 1–5 star ratings straight from the top toolbar directly into Metri's dedicated User Feedback console.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Telemetri Paket Debloat Akurat**: sesi debloat sukses kini menyertakan daftar paket yang dibersihkan secara anonim untuk memperkaya analitik bloatware lintas merek di Metri.",
+                text_en: "**Accurate Bloatware Package Telemetry**: completed debloat sessions now anonymously include cleaned package IDs to power live cross-brand bloatware insights.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "Perbaikan 2 issue telemetri live: penanganan idempoten saat `pm uninstall --user 0` mengembalikan exit non-zero `Failure [not installed for 0]` pada Samsung One UI Android 11 (`#16`), serta klasifikasi ramah saat sinkronisasi UAD-ng dijalankan tanpa internet (`#20`).",
+                text_en: "Resolved 2 live telemetry issues: idempotent handling when `pm uninstall --user 0` exits non-zero with `Failure [not installed for 0]` on Samsung One UI Android 11 (`#16`), and friendly offline diagnostics when syncing UAD-ng without internet (`#20`).",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.7.3",
         date: "2026-12-31",
         headline_id: "Wireless ADB QR Code + Auto-Connect, Fix Frame Device Lintas OS, Deteksi Wi-Fi mDNS & Fix Samsung One UI",
@@ -1116,12 +1148,25 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             if primary_button(
                                 ui,
                                 c,
-                                tr(lang, "Laporkan Bug / Feedback", "Report Bug / Feedback"),
+                                tr(lang, "Kirim Masukan & Rating", "Send Feedback & Rating"),
+                                true,
+                                c.green,
+                            )
+                            .clicked()
+                            {
+                                app.bug_report_is_feedback = true;
+                                app.show_bug_report_modal = true;
+                            }
+                            if primary_button(
+                                ui,
+                                c,
+                                tr(lang, "Laporkan Bug", "Report Bug"),
                                 true,
                                 c.accent_btn,
                             )
                             .clicked()
                             {
+                                app.bug_report_is_feedback = false;
                                 app.show_bug_report_modal = true;
                             }
                             if ui

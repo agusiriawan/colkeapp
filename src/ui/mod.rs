@@ -491,6 +491,7 @@ pub enum ToolIconKind {
     InfoSpark,
     Trophy,
     Flask,
+    ChatBubble,
 }
 
 /// Allocates and paints a crisp vector squircle icon for Deck Cards, headers, and empty states.
@@ -972,6 +973,38 @@ fn paint_icon_glyph(
             // Bubble dots inside liquid
             p.circle_filled(Pos2::new(c.x - s * 0.16, c.y + s * 0.56), sw * 0.58, fg);
             p.circle_filled(Pos2::new(c.x + s * 0.22, c.y + s * 0.44), sw * 0.45, fg);
+        }
+        ToolIconKind::ChatBubble => {
+            let box_rect = egui::Rect::from_center_size(
+                Pos2::new(c.x, c.y - s * 0.12),
+                Vec2::new(s * 1.66, s * 1.24),
+            );
+            p.rect_stroke(
+                box_rect,
+                CornerRadius::same(4),
+                Stroke::new(sw, fg),
+                egui::StrokeKind::Inside,
+            );
+            let tail_a = Pos2::new(box_rect.left() + s * 0.34, box_rect.bottom());
+            let tail_tip = Pos2::new(box_rect.left() + s * 0.18, box_rect.bottom() + s * 0.36);
+            let tail_b = Pos2::new(box_rect.left() + s * 0.68, box_rect.bottom());
+            p.line_segment([tail_a, tail_tip], Stroke::new(sw, fg));
+            p.line_segment([tail_tip, tail_b], Stroke::new(sw, fg));
+            // Two neat message lines inside bubble
+            p.line_segment(
+                [
+                    Pos2::new(box_rect.left() + s * 0.34, box_rect.center().y - s * 0.18),
+                    Pos2::new(box_rect.right() - s * 0.34, box_rect.center().y - s * 0.18),
+                ],
+                Stroke::new(sw * 0.9, fg),
+            );
+            p.line_segment(
+                [
+                    Pos2::new(box_rect.left() + s * 0.34, box_rect.center().y + s * 0.18),
+                    Pos2::new(box_rect.right() - s * 0.62, box_rect.center().y + s * 0.18),
+                ],
+                Stroke::new(sw * 0.9, fg),
+            );
         }
     }
 }
