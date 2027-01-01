@@ -154,6 +154,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.2",
+        date: "2027-01-01",
+        headline_id: "Windows Tahan Banting: Bebas VCRUNTIME140.dll, Fallback GPU 3-Tingkat (WARP), Tanpa Jendela CMD & Fix Lock ADB",
+        headline_en: "Bulletproof Windows Release: Zero VCRUNTIME140.dll Static CRT, 3-Tier GPU Fallback (WARP), Clean GUI & ADB Lock Fix",
+        items: &[
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Windows 100% Mandiri Tanpa `VCRUNTIME140.dll` & Tanpa Jendela Konsol Hitam**: kompilasi static CRT + subsistem GUI native membuat `ColkeApp.exe` langsung jalan di Windows 10/11 bersih tanpa instalasi Visual C++ tambahan.",
+                text_en: "**Standalone Windows Build (Zero `VCRUNTIME140.dll`) & Clean GUI Launch**: static CRT linking + native GUI subsystem let `ColkeApp.exe` launch cleanly on fresh Windows 10/11 PCs without requiring Visual C++ Redistributable or flashing a console window.",
+            },
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Fallback Grafis 3-Tingkat (DX12/Vulkan → OpenGL → Microsoft WARP) + `Run-ColkeApp-SafeMode.bat`**: tahan panic driver VGA lama/VM, lengkap dengan log `startup-error.log` dan dialog error Windows native bila terjadi kendala.",
+                text_en: "**3-Tier Panic-Safe GPU Fallback (DX12/Vulkan → OpenGL → Microsoft WARP) + `Run-ColkeApp-SafeMode.bat`**: runs even on legacy GPUs/VMs/RDP, with `startup-error.log` and a native Windows error dialog if startup fails.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "**Fix Lock `adb.exe` saat Unduh Google Platform-Tools di Windows (Metri `#22`)**: otomatis menghentikan server `adb.exe` sebelum ekstraksi agar tidak gagal karena file sedang dipakai.",
+                text_en: "**Fixed Windows `adb.exe` File-Lock During Platform-Tools Update (Metri `#22`)**: cleanly stops running `adb.exe` before extraction with write retries to eliminate sharing violations.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.8.1",
         date: "2027-01-01",
         headline_id: "Disclaimer Risiko Wajib, Telemetri Metri Terpadu & Sinkronisasi Kanal Rilis GitHub / AppX",

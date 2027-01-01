@@ -1,0 +1,27 @@
+======================================================================
+  ColkeApp untuk Windows 10 / 11 (64-bit) — Panduan Cepat
+======================================================================
+
+CARA MENJALANKAN (3 LANGKAH MUDAH):
+1. EKSTRAK DULU: Klik kanan file ZIP -> pilih "Extract All..." ke folder
+   biasa (misalnya Desktop\ColkeApp). Jangan jalankan langsung dari
+   dalam jendela ZIP.
+2. JALANKAN: Klik 2x "ColkeApp.exe".
+   - Aplikasi sudah mandiri (tidak perlu install Visual C++ / ADB lagi;
+     Google ADB resmi sudah termasuk di folder platform-tools).
+   - Jika Windows SmartScreen menampilkan "Windows protected your PC",
+     klik "More info" -> "Run anyway".
+3. JIKA LAYAR KOSONG / LAPTOP LAMA / VM:
+   Klik 2x "Run-ColkeApp-SafeMode.bat" untuk membuka ColkeApp dalam
+   mode grafis kompatibilitas (Microsoft WARP Software Renderer).
+
+QUICKSTART (ENGLISH):
+1. Extract the entire ZIP archive before launching.
+2. Double-click "ColkeApp.exe" (standalone static CRT build + bundled
+   official Google ADB). If SmartScreen warns, click "More info" ->
+   "Run anyway".
+3. On older GPUs / Remote Desktop / VMs, double-click
+   "Run-ColkeApp-SafeMode.bat".
+
+Official Downloads: https://appx.reatoz.com/apps/colkeapp
+GitHub Releases   : https://github.com/agusiriawan/colkeapp/releases

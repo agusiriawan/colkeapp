@@ -55,6 +55,9 @@ pub fn download_official_platform_tools() -> Result<PathBuf, String> {
     fs::create_dir_all(&dest_root)
         .map_err(|e| format!("Gagal membuat folder {}: {e}", dest_root.display()))?;
 
+    // Release any running adb.exe lock before overwriting platform-tools on Windows (Metri #22).
+    stop_running_adb_before_extract(&managed_adb_path());
+
     extract_zip_safely(&bytes, &dest_root)?;
 
     let adb_path = managed_adb_path();
@@ -118,13 +121,58 @@ fn extract_zip_safely(bytes: &[u8], dest_root: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Gagal membuat dir {}: {e}", parent.display()))?;
             }
-            let mut outfile = fs::File::create(&out_path)
+            let mut outfile = create_file_with_retry(&out_path)
                 .map_err(|e| format!("Gagal menulis {}: {e}", out_path.display()))?;
             io::copy(&mut file, &mut outfile)
                 .map_err(|e| format!("Gagal ekstrak {}: {e}", out_path.display()))?;
         }
     }
     Ok(())
+}
+
+fn stop_running_adb_before_extract(adb_path: &Path) {
+    use std::process::{Command, Stdio};
+
+    if adb_path.is_file() {
+        let mut cmd = Command::new(adb_path);
+        cmd.arg("kill-server")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.status();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "adb.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn create_file_with_retry(path: &Path) -> io::Result<fs::File> {
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::File::create(path) {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(180 * (attempt + 1) as u64));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("unable to create file")))
 }
 
 /// Downloads & caches the Universal Android Debloater Next-Gen community package database.

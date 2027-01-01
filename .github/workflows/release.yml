@@ -64,7 +64,12 @@ jobs:
           COLKEAPP_METRI_URL: https://metri.reatoz.com
           COLKEAPP_METRI_KEY: ${{ secrets.METRI_INGEST_KEY }}
           COLKEAPP_DIST_CHANNEL: github
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release
+
+      - name: Verify standalone Windows PE imports (zero VCRUNTIME140.dll)
+        shell: pwsh
+        run: python scripts/verify_windows_pe.py target/release/ColkeApp.exe
 
       - name: Bundle official Google ADB Platform-Tools (Windows)
         shell: pwsh
@@ -86,6 +91,8 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
           New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
           Copy-Item target/release/ColkeApp.exe dist/pkg/ColkeApp.exe
+          Copy-Item scripts/Run-ColkeApp-SafeMode.bat dist/pkg/Run-ColkeApp-SafeMode.bat
+          Copy-Item scripts/BACA-SAYA-WINDOWS.txt dist/pkg/BACA-SAYA-WINDOWS.txt
           Copy-Item README.md dist/pkg/README.md
           Copy-Item LICENSE dist/pkg/LICENSE
           Compress-Archive -Path dist/pkg/* -DestinationPath "dist/ColkeApp-${tag}-windows-x64.zip" -Force

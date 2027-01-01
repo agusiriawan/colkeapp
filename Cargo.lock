@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "colke-app"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "chrono",
  "dirs",

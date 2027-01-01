@@ -2,6 +2,22 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.2] - 2027-01-01
+
+### Improved
+- **Build Windows 100% Mandiri Tanpa `VCRUNTIME140.dll` (`.github/workflows/release.yml`, `scripts/verify_windows_pe.py`)**:
+  - Kompilasi Windows kini menggunakan static CRT (`-C target-feature=+crt-static`) dengan verifikasi PE Import Table otomatis di CI — langsung jalan di Windows 10/11 bersih tanpa perlu memasang Visual C++ Redistributable.
+  - Menggunakan subsistem GUI native Windows (tanpa jendela konsol hitam saat klik 2x `ColkeApp.exe`, tetap mendukung output terminal untuk `--check` / `--version`).
+- **Fallback Grafis 3-Tingkat + Microsoft WARP Software Renderer (`src/main.rs`)**:
+  - Rantai fallback tahan-panic otomatis: `wgpu Hardware (DX12/Vulkan)` → `OpenGL (Glow)` → **`Microsoft WARP Software Renderer`** (`--software` / `--safe-mode`), sehingga tetap bisa dibuka pada laptop lama, driver VGA standar Windows, RDP, maupun VM.
+  - Jika seluruh renderer tetap gagal, ColkeApp kini menyimpan `%APPDATA%\ColkeApp\startup-error.log` dan menampilkan dialog error Windows native (`MessageBoxW`) beserta langkah solusi.
+- **Paket ZIP Windows Ramah Pengguna (`scripts/Run-ColkeApp-SafeMode.bat`, `scripts/BACA-SAYA-WINDOWS.txt`)**:
+  - Menyertakan launcher 1-klik `Run-ColkeApp-SafeMode.bat` dan panduan singkat `BACA-SAYA-WINDOWS.txt` langsung di dalam paket rilis Windows.
+
+### Fixed
+- **Fix Lock `adb.exe` saat Update Google Platform-Tools di Windows (`src/network.rs`, Metri Issue `#22`)**:
+  - Menghentikan daemon `adb.exe` secara bersih (`adb kill-server` + `taskkill`) dan menerapkan retry penulisan file sebelum mengekstrak Platform-Tools sehingga error `os error 32` (*file in use*) teratasi.
+
 ## [1.8.1] - 2027-01-01
 
 ### Added
