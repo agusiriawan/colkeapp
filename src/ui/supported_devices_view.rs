@@ -95,8 +95,8 @@ pub fn render(app: &mut ColkeApp, ui: &mut Ui) {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Direktori perangkat yang telah teruji di ColkeApp — terutama yang pernah menjalankan Debloat, Tools optimasi, maupun Flash STB Armbian. Data diperbarui langsung dari telemetri anonim Metri.",
-                    "Directory of devices verified in ColkeApp — highlighting real-world Debloat, optimization Tools, and Armbian STB Flash sessions. Updated live from anonymous Metri telemetry.",
+                    "Direktori perangkat yang telah teruji di ColkeApp — terutama yang pernah menjalankan Debloat, Tools optimasi, maupun Flash STB Armbian. Data diperbarui langsung dari telemetri Metri.",
+                    "Directory of devices verified in ColkeApp — highlighting real-world Debloat, optimization Tools, and Armbian STB Flash sessions. Updated live from Metri telemetry.",
                 ))
                 .size(12.0)
                 .color(c.text_secondary),

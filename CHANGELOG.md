@@ -2,6 +2,16 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.1] - 2027-01-01
+
+### Added
+- **Persetujuan Disclaimer Risiko Wajib (`src/app.rs`, `src/models.rs`)**:
+  - Dialog disclaimer bilingual (**ID & EN**) wajib centang saat pertama kali menggunakan ColkeApp — memastikan pengguna memahami risiko tindakan ADB/debloat dan bahwa pengembang tidak bertanggung jawab atas kendala perangkat meski telah melalui pengujian. Disimpan terversi (`disclaimer_version`) untuk kompatibilitas pembaruan di masa depan.
+
+### Improved
+- **Telemetri Metri Terpadu & Penandaan Kanal Distribusi (`src/telemetry.rs`, `src/ui/about_view.rs`, `.github/workflows/release.yml`)**:
+  - Menyatukan telemetri diagnostik lintas platform (**macOS, Windows, Linux**) ke **Metri** (menghapus tombol opt-out agar error OEM/ADB tercatat konsisten untuk perbaikan lebih cepat) serta menambahkan tag kanal distribusi (`github` / `appx`) pada build rilis.
+
 ## [1.8.0] - 2027-01-01
 
 ### Added

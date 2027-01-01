@@ -154,6 +154,26 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.1",
+        date: "2027-01-01",
+        headline_id: "Disclaimer Risiko Wajib, Telemetri Metri Terpadu & Sinkronisasi Kanal Rilis GitHub / AppX",
+        headline_en: "Mandatory Risk Disclaimer, Unified Metri Telemetry & GitHub / AppX Distribution Tagging",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Security,
+                text_id: "**Dialog Disclaimer Risiko Wajib (ID & EN)**: pengguna wajib membaca dan mencentang persetujuan pemahaman risiko ADB/debloat sebelum menggunakan ColkeApp; status persetujuan tersimpan terversi secara lokal.",
+                text_en: "**Mandatory Risk & Liability Disclaimer Modal (ID & EN)**: users must explicitly review and check consent acknowledging ADB/debloat risks before using ColkeApp, stored with versioned local acceptance.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Telemetri Metri Terpadu & Tag Kanal Distribusi (`github` / `appx`)**: diagnostik OEM/ADB lintas platform (macOS, Windows, Linux) kini selalu terpadu ke Metri tanpa opsi opt-out terpisah agar perbaikan bug perangkat jauh lebih akurat.",
+                text_en: "**Unified Metri Telemetry & Distribution Channel Tagging (`github` / `appx`)**: cross-platform OEM/ADB diagnostics (macOS, Windows, Linux) now report consistently to Metri with distribution-channel tagging for faster device fixes.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.8.0",
         date: "2027-01-01",
         headline_id: "Edisi Tahun Baru 2027: Menu Eksperimental Resmi Dibuka, Masukan & Rating Pengguna, + Fix Samsung & Offline Sync",
@@ -1046,13 +1066,12 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
 
                     card_frame(c).show(ui, |ui| {
                         let configured = telemetry::is_configured();
-                        let active = configured && app.settings.telemetry_enabled;
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(tr(
                                     lang,
-                                    "Privasi, Keamanan & Bug Tracker (Metri)",
-                                    "Privacy, Safety & Bug Tracker (Metri)",
+                                    "Keamanan, Disclaimer & Telemetri (Metri)",
+                                    "Safety, Disclaimer & Telemetry (Metri)",
                                 ))
                                 .size(14.5)
                                 .strong(),
@@ -1060,17 +1079,15 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if active {
+                                    if configured {
                                         badge(
                                             ui,
                                             tr(lang, "METRI AKTIF", "METRI ACTIVE"),
                                             c.green,
                                             c.green_bg,
                                         );
-                                    } else if !configured {
-                                        badge(ui, "DEV BUILD (NO KEY)", c.muted, c.bg_card_alt);
                                     } else {
-                                        badge(ui, "OPT-OUT", c.amber, c.amber_bg);
+                                        badge(ui, "DEV BUILD (NO KEY)", c.muted, c.bg_card_alt);
                                     }
                                 },
                             );
@@ -1081,8 +1098,8 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             c,
                             tr(
                                 lang,
-                                "Telemetri Error & Crash Anonim (Opt-Out) — Membantu melacak bug ADB/debloat & kompatibilitas ROM via Metri (metri.reatoz.com). Tidak pernah mengirim nomor serial HP, IMEI, email, file pribadi, atau username komputer.",
-                                "Anonymous Crash & Error Telemetry (Opt-Out) — Helps track ADB/debloat bugs & ROM compatibility via self-hosted Metri (metri.reatoz.com). Never uploads device serials, IMEI, emails, personal files, or local usernames.",
+                                "Telemetri Diagnostik & Error Aktif — ColkeApp mengirim data diagnostik perangkat, hasil pembersihan, error ADB/debloat, dan crash ke Metri (metri.reatoz.com) untuk membantu pengembangan dan perbaikan bug lintas merek HP.",
+                                "Active Diagnostic & Error Telemetry — ColkeApp sends device diagnostics, cleanup summaries, ADB/debloat errors, and crash reports to Metri (metri.reatoz.com) to support ongoing development and cross-OEM bug fixes.",
                             ),
                         );
                         privacy_bullet(
@@ -1099,28 +1116,14 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             c,
                             tr(
                                 lang,
-                                "Proteksi Bootloop Berlapis — Paket inti OEM dikunci otomatis, ditambah backup .apk & 1-Click Restore.",
-                                "Multi-Layer Bootloop Guard — Critical OEM packages are hard-locked, plus .apk backups & 1-Click Restore.",
+                                "Proteksi Bootloop Berlapis — Paket inti OEM dikunci otomatis, ditambah backup .apk & 1-Click Restore. Penggunaan tetap menjadi tanggung jawab pengguna sesuai Disclaimer.",
+                                "Multi-Layer Bootloop Guard — Critical OEM packages are hard-locked, plus .apk backups & 1-Click Restore. Usage remains under user responsibility per the Disclaimer.",
                             ),
                         );
 
                         ui.add_space(6.0);
                         ui.separator();
                         ui.add_space(6.0);
-
-                        if ui
-                            .checkbox(
-                                &mut app.settings.telemetry_enabled,
-                                tr(
-                                    lang,
-                                    "Aktifkan Bug Tracker & Telemetri Anonim ke metri.reatoz.com",
-                                    "Enable Anonymous Bug Tracker & Diagnostics (metri.reatoz.com)",
-                                ),
-                            )
-                            .changed()
-                        {
-                            app.persist_settings();
-                        }
 
                         let queued = telemetry::pending_queue_len();
                         ui.horizontal_wrapped(|ui| {
@@ -1133,6 +1136,14 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                 .size(10.5)
                                 .color(c.muted),
                             );
+                            if app.is_disclaimer_accepted() {
+                                badge(
+                                    ui,
+                                    tr(lang, "DISCLAIMER DISETUJUI", "DISCLAIMER ACCEPTED"),
+                                    c.green,
+                                    c.green_bg,
+                                );
+                            }
                             if queued > 0 {
                                 badge(
                                     ui,
@@ -1168,6 +1179,16 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             {
                                 app.bug_report_is_feedback = false;
                                 app.show_bug_report_modal = true;
+                            }
+                            if ui
+                                .button(tr(
+                                    lang,
+                                    "Lihat Disclaimer",
+                                    "View Disclaimer",
+                                ))
+                                .clicked()
+                            {
+                                app.show_disclaimer_modal = true;
                             }
                             if ui
                                 .add_enabled(
@@ -1236,7 +1257,7 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                             (
                                 "Metri Telemetry Hub (metri.reatoz.com)",
                                 "Self-Hosted Go + SQLite",
-                                "Pelacakan bug, crash panic, diagnostik kompatibilitas ROM, dan deteksi regresi rilis secara anonim.",
+                                "Pelacakan bug, crash panic, diagnostik kompatibilitas ROM, dan deteksi regresi rilis secara terpusat.",
                             ),
                             (
                                 "ureq, rustls (ring), zip, serde, chrono, dirs",

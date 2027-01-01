@@ -79,6 +79,24 @@ pub fn app_build_tag() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Returns the distribution channel tag (`github` or `appx`) for unified Metri analytics
+/// across macOS, Windows, and Linux builds.
+pub fn distribution_channel() -> String {
+    if let Ok(v) = std::env::var("COLKEAPP_DIST_CHANNEL") {
+        let clean = v.trim().to_lowercase();
+        if !clean.is_empty() {
+            return clip_chars(&clean, 24);
+        }
+    }
+    if let Some(v) = option_env!("COLKEAPP_DIST_CHANNEL") {
+        let clean = v.trim().to_lowercase();
+        if !clean.is_empty() {
+            return clip_chars(&clean, 24);
+        }
+    }
+    "github".to_string()
+}
+
 /// Generates an opaque, anonymous hex identifier (e.g. `inst_...` or `evt_...`)
 /// using OS random seed state + wall clock + process ID + monotonic counter.
 pub fn generate_anon_id(prefix: &str) -> String {
@@ -269,6 +287,22 @@ impl TelemetryReportBuilder {
             .payload
             .map(|v| sanitize_json_value(v, serials_to_redact));
 
+        let dist = distribution_channel();
+        let mut merged_tags: Vec<String> = self
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !merged_tags.iter().any(|t| t == &dist) {
+            merged_tags.push(dist);
+        }
+        let os_tag = std::env::consts::OS.to_lowercase();
+        if !merged_tags.iter().any(|t| t == &os_tag) {
+            merged_tags.push(os_tag);
+        }
+        merged_tags.truncate(12);
+
         TelemetryEvent {
             event_uid: generate_anon_id("evt"),
             event_type: self.event_type.to_string(),
@@ -283,13 +317,7 @@ impl TelemetryReportBuilder {
             title: clean_title,
             message: clean_msg,
             stack_trace: clean_trace,
-            tags: self
-                .tags
-                .into_iter()
-                .map(|t| t.trim().to_lowercase())
-                .filter(|t| !t.is_empty())
-                .take(12)
-                .collect(),
+            tags: merged_tags,
             payload: clean_payload,
             occurred_at: Utc::now().to_rfc3339(),
         }
@@ -571,8 +599,8 @@ pub fn flush_queue_sync() -> Result<usize, TelemetrySendError> {
 
 /// Fire-and-forget telemetry dispatch on a background thread.
 /// Never blocks UI; persists to the offline retry queue on transient failures.
-pub fn send_async(enabled: bool, event: TelemetryEvent) {
-    if !enabled || !is_configured() {
+pub fn send_async(event: TelemetryEvent) {
+    if !is_configured() {
         return;
     }
     thread::spawn(move || {
@@ -590,8 +618,8 @@ pub fn send_async(enabled: bool, event: TelemetryEvent) {
 }
 
 /// Flushes offline queue in a background thread (called on startup after launch).
-pub fn flush_queue_async(enabled: bool) {
-    if !enabled || !is_configured() {
+pub fn flush_queue_async() {
+    if !is_configured() {
         return;
     }
     thread::spawn(|| {
@@ -603,13 +631,13 @@ pub fn flush_queue_async(enabled: bool) {
 // Automatic Panic / Crash Handler
 // ============================================================================
 
-/// Installs a panic hook that captures unhandled Rust panics, scrubs PII,
+/// Installs a panic hook that captures unhandled Rust panics,
 /// queues the crash report locally, and attempts a fast best-effort upload to Metri.
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let settings = load_settings();
-        if settings.telemetry_enabled && is_configured() {
+        if is_configured() {
             let (install_id, _) = ensure_install_id(&settings.telemetry_install_id);
             let loc = info
                 .location()

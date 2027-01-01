@@ -2,6 +2,10 @@ use crate::i18n::{Language, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Current version of the mandatory user risk & liability disclaimer.
+/// Bump this integer whenever the disclaimer text changes materially and requires re-acceptance.
+pub const CURRENT_DISCLAIMER_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -15,9 +19,23 @@ pub struct AppSettings {
     pub dismissed_update_tag: Option<String>,
     pub last_update_check_epoch: i64,
     pub custom_adb_path: Option<String>,
-    pub telemetry_enabled: bool,
     pub telemetry_install_id: String,
     pub last_heartbeat_epoch: i64,
+    pub disclaimer_accepted: bool,
+    pub disclaimer_version: u32,
+    pub disclaimer_accepted_epoch: i64,
+}
+
+impl AppSettings {
+    pub fn is_disclaimer_accepted(&self) -> bool {
+        self.disclaimer_accepted && self.disclaimer_version >= CURRENT_DISCLAIMER_VERSION
+    }
+
+    pub fn accept_disclaimer(&mut self, epoch: i64) {
+        self.disclaimer_accepted = true;
+        self.disclaimer_version = CURRENT_DISCLAIMER_VERSION;
+        self.disclaimer_accepted_epoch = epoch;
+    }
 }
 
 impl Default for AppSettings {
@@ -33,9 +51,11 @@ impl Default for AppSettings {
             dismissed_update_tag: None,
             last_update_check_epoch: 0,
             custom_adb_path: None,
-            telemetry_enabled: true,
             telemetry_install_id: String::new(),
             last_heartbeat_epoch: 0,
+            disclaimer_accepted: false,
+            disclaimer_version: 0,
+            disclaimer_accepted_epoch: 0,
         }
     }
 }
@@ -1614,4 +1634,26 @@ pub struct JunkEntry {
 pub struct JunkScanReport {
     pub items: Vec<JunkEntry>,
     pub total_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disclaimer_requires_explicit_acceptance_and_ignores_legacy_telemetry_opt_out() {
+        let legacy_json = r#"{"dark_mode":true,"telemetry_enabled":false}"#;
+        let mut settings: AppSettings =
+            serde_json::from_str(legacy_json).expect("legacy settings JSON must deserialize");
+        assert!(settings.dark_mode);
+        assert!(
+            !settings.is_disclaimer_accepted(),
+            "new or legacy settings without disclaimer consent must gate the app"
+        );
+
+        settings.accept_disclaimer(1_798_800_000);
+        assert!(settings.is_disclaimer_accepted());
+        assert_eq!(settings.disclaimer_version, CURRENT_DISCLAIMER_VERSION);
+        assert_eq!(settings.disclaimer_accepted_epoch, 1_798_800_000);
+    }
 }

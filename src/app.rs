@@ -954,11 +954,14 @@ pub struct ColkeApp {
     pub feedback_contact: String,
     pub bug_report_title: String,
     pub bug_report_message: String,
-    pub bug_report_include_device: bool,
     pub bug_report_include_logs: bool,
     pub bug_report_sending: bool,
     pub telemetry_test_status: Option<Result<String, String>>,
     reported_telemetry_keys: HashSet<String>,
+
+    // Mandatory User Disclaimer & Risk Agreement modal state
+    pub show_disclaimer_modal: bool,
+    disclaimer_checkbox_checked: bool,
 
     pub pending_modal: Option<PendingActionModal>,
     pub completion_summary: Option<CompletionSummary>,
@@ -1150,11 +1153,12 @@ impl ColkeApp {
             feedback_contact: String::new(),
             bug_report_title: String::new(),
             bug_report_message: String::new(),
-            bug_report_include_device: true,
             bug_report_include_logs: true,
             bug_report_sending: false,
             telemetry_test_status: None,
             reported_telemetry_keys: HashSet::new(),
+            show_disclaimer_modal: false,
+            disclaimer_checkbox_checked: false,
             pending_modal: None,
             completion_summary: None,
             show_kpi_modal: false,
@@ -1207,7 +1211,7 @@ impl ColkeApp {
     }
 
     fn emit_telemetry(&self, mut report: TelemetryReportBuilder) {
-        if !self.settings.telemetry_enabled || !telemetry::is_configured() {
+        if !telemetry::is_configured() {
             return;
         }
         // Transient USB/Wi-Fi cable disconnects mid-operation are normal physical events,
@@ -1230,15 +1234,15 @@ impl ColkeApp {
             self.settings.language.code(),
             &serial_refs,
         );
-        telemetry::send_async(true, event);
+        telemetry::send_async(event);
     }
 
     fn startup_telemetry_handshake(&mut self) {
-        if !self.settings.telemetry_enabled || !telemetry::is_configured() {
+        if !telemetry::is_configured() {
             return;
         }
         // Drain any offline queued events (including previous crash reports)
-        telemetry::flush_queue_async(true);
+        telemetry::flush_queue_async();
 
         // Send at most 1 lightweight daily heartbeat for active-install & version analytics
         const HEARTBEAT_COOLDOWN_SECS: i64 = 20 * 3600;
@@ -1263,6 +1267,7 @@ impl ColkeApp {
                     self.settings.language.code().to_lowercase(),
                 ],
                 payload: Some(json!({
+                    "distribution": telemetry::distribution_channel(),
                     "dark_mode": self.settings.dark_mode,
                     "auto_check_updates": self.settings.auto_check_updates,
                     "auto_backup_apk": self.settings.auto_backup_apk,
@@ -1294,11 +1299,7 @@ impl ColkeApp {
         } else {
             self.bug_report_category.as_str()
         };
-        let device = if self.bug_report_include_device {
-            self.current_device_telemetry()
-        } else {
-            None
-        };
+        let device = self.current_device_telemetry();
         let stack_trace = if !is_fb && self.bug_report_include_logs && !self.logs.is_empty() {
             let start = self.logs.len().saturating_sub(25);
             self.logs[start..].join("\n")
@@ -1327,14 +1328,14 @@ impl ColkeApp {
                 "rating": self.feedback_rating.clamp(1, 5),
                 "contact": self.feedback_contact.trim(),
                 "active_tab": format!("{:?}", self.active_tab),
-                "included_device": self.bug_report_include_device,
+                "included_device": device.is_some(),
             })
         } else {
             json!({
                 "source": "manual_report_modal",
                 "active_tab": format!("{:?}", self.active_tab),
                 "included_logs": self.bug_report_include_logs,
-                "included_device": self.bug_report_include_device,
+                "included_device": device.is_some(),
             })
         };
 
@@ -7184,8 +7185,14 @@ impl ColkeApp {
         }
     }
 
+    pub fn is_disclaimer_accepted(&self) -> bool {
+        self.settings.is_disclaimer_accepted()
+    }
+
     fn has_other_modal_open(&self) -> bool {
-        self.pending_modal.is_some()
+        !self.is_disclaimer_accepted()
+            || self.show_disclaimer_modal
+            || self.pending_modal.is_some()
             || self.pending_media_modal.is_some()
             || self.completion_summary.is_some()
             || self.show_kpi_modal
@@ -7194,6 +7201,318 @@ impl ColkeApp {
             || self.show_bug_report_modal
             || self.show_scrcpy_modal
             || self.show_smart_clean_modal
+    }
+
+    fn render_disclaimer_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
+        let mandatory = !self.is_disclaimer_accepted();
+        if !mandatory && !self.show_disclaimer_modal {
+            return;
+        }
+
+        let c = self.colors();
+        let lang = self.settings.language;
+
+        if mandatory {
+            self.render_backdrop_alpha(
+                ctx,
+                backdrop_id,
+                if self.settings.dark_mode { 225 } else { 185 },
+            );
+        } else {
+            self.render_backdrop(ctx, backdrop_id);
+        }
+
+        let mut accept_now = false;
+        let mut quit_app = false;
+        let mut close_review = false;
+        let mut toggle_lang = false;
+
+        let win_title = tr(
+            lang,
+            "Disclaimer & Persetujuan Penggunaan — ColkeApp",
+            "Disclaimer & User Risk Agreement — ColkeApp",
+        );
+
+        egui::Window::new(win_title)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(600.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    brand_emblem(ui, &c, 40.0);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "Pernyataan Risiko & Tanggung Jawab",
+                                    "Risk Notice & Liability Disclaimer",
+                                ))
+                                .size(16.0)
+                                .strong(),
+                            );
+                            if mandatory {
+                                badge(
+                                    ui,
+                                    tr(lang, "WAJIB DISETUJUI", "ACTION REQUIRED"),
+                                    c.amber,
+                                    c.amber_bg,
+                                );
+                            } else {
+                                badge(
+                                    ui,
+                                    tr(lang, "DISETUJUI", "ACCEPTED"),
+                                    c.green,
+                                    c.green_bg,
+                                );
+                            }
+                        });
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Harap baca dengan saksama sebelum menggunakan ColkeApp.",
+                                "Please read carefully before using ColkeApp.",
+                            ))
+                            .size(11.5)
+                            .color(c.muted),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button(if matches!(lang, Language::Id) {
+                                "EN"
+                            } else {
+                                "ID"
+                            })
+                            .on_hover_text(tr(
+                                lang,
+                                "Switch to English",
+                                "Ganti ke Bahasa Indonesia",
+                            ))
+                            .clicked()
+                        {
+                            toggle_lang = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                Frame::new()
+                    .fill(c.amber_bg)
+                    .stroke(Stroke::new(1.0, c.amber_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "1. Pemahaman Risiko Teknis",
+                                "1. Full Technical Risk Awareness",
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(c.amber),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Proses debloat, penonaktifan/penghapusan paket bawaan, optimasi sistem, maupun fitur lanjutan (ADB, Wi-Fi Debugging, atau Flashing STB) pada perangkat Android memiliki risiko teknis — termasuk aplikasi gagal berjalan, perubahan fitur sistem, error, kehilangan data, hingga gangguan booting (bootloop) pada kondisi atau ROM tertentu.",
+                                "Debloating, disabling/uninstalling preinstalled packages, system optimization, and advanced tools (ADB, Wi-Fi Debugging, or STB Flashing) carry inherent technical risks — including app malfunctions, altered system behavior, unexpected errors, data loss, or boot issues (bootloop) on certain ROMs or configurations.",
+                            ))
+                            .size(12.0)
+                            .color(c.text),
+                        );
+                    });
+
+                ui.add_space(8.0);
+
+                Frame::new()
+                    .fill(c.bg_card_alt)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "2. Pelepasan Tanggung Jawab Pembuat",
+                                "2. Developer Liability Disclaimer",
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(c.text),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Walaupun ColkeApp sudah dicoba dan diuji oleh pembuat pada berbagai perangkat, tidak menutup kemungkinan tetap dapat terjadi error, bug, atau ketidaksesuaian OEM/ROM. Selaku pembuat, kami TIDAK bertanggung jawab atas segala risiko, error, kehilangan data, atau kerusakan perangkat yang mungkin timbul. Seluruh penggunaan aplikasi dilakukan atas keputusan dan tanggung jawab penuh pengguna sendiri.",
+                                "Although ColkeApp has been tested by the developer across multiple devices, errors, bugs, or OEM/ROM incompatibilities may still occur. As the developer, we are NOT responsible or liable for any risk, error, data loss, or device damage arising from using this software. All actions are performed strictly at your own discretion and responsibility.",
+                            ))
+                            .size(12.0)
+                            .color(c.text_secondary),
+                        );
+
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "3. Telemetri Diagnostik Pengembangan",
+                                "3. Development Diagnostic Telemetry",
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(c.text),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "ColkeApp mengirimkan data telemetri diagnostik perangkat, hasil pembersihan, serta laporan error/crash ke server Metri (metri.reatoz.com) untuk membantu pengembang melacak masalah dan meningkatkan kualitas aplikasi secara berkelanjutan.",
+                                "ColkeApp sends device diagnostics, cleanup summaries, and error/crash telemetry to Metri (metri.reatoz.com) to help the developer investigate issues and continuously improve compatibility and stability.",
+                            ))
+                            .size(12.0)
+                            .color(c.text_secondary),
+                        );
+                    });
+
+                ui.add_space(10.0);
+
+                if mandatory {
+                    Frame::new()
+                        .fill(if self.disclaimer_checkbox_checked {
+                            c.green_bg
+                        } else {
+                            c.bg_card_alt
+                        })
+                        .stroke(Stroke::new(
+                            1.2,
+                            if self.disclaimer_checkbox_checked {
+                                c.green
+                            } else {
+                                c.amber_border
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.checkbox(
+                                &mut self.disclaimer_checkbox_checked,
+                                RichText::new(tr(
+                                    lang,
+                                    "Saya memahami segala risiko di atas dan menyetujui bahwa pembuat/pengembang tidak bertanggung jawab atas segala error atau kerusakan yang mungkin terjadi, meskipun aplikasi ini telah dicoba dan diuji sebelumnya.",
+                                    "I understand all risks above and agree that the developer is not responsible for any errors, data loss, or device damage that may occur, even though the app has been tested beforehand.",
+                                ))
+                                .size(12.0)
+                                .strong(),
+                            );
+                        });
+                } else {
+                    let accepted_text = if self.settings.disclaimer_accepted_epoch > 0 {
+                        chrono::DateTime::from_timestamp(
+                            self.settings.disclaimer_accepted_epoch,
+                            0,
+                        )
+                        .map(|dt| {
+                            dt.with_timezone(&Local)
+                                .format("%d %b %Y %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    Frame::new()
+                        .fill(c.green_bg)
+                        .stroke(Stroke::new(1.0, c.green))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            let msg = if accepted_text.is_empty() {
+                                tr(
+                                    lang,
+                                    "Anda telah menyetujui Disclaimer & Persetujuan Penggunaan ColkeApp.",
+                                    "You have accepted the ColkeApp Disclaimer & Risk Agreement.",
+                                )
+                                .to_string()
+                            } else {
+                                format!(
+                                    "{} ({accepted_text})",
+                                    tr(
+                                        lang,
+                                        "Persetujuan disetujui pada",
+                                        "Agreement accepted on",
+                                    )
+                                )
+                            };
+                            ui.label(RichText::new(msg).size(12.0).strong().color(c.green));
+                        });
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if mandatory {
+                        if ui
+                            .button(tr(lang, "Tolak & Keluar", "Decline & Exit"))
+                            .clicked()
+                        {
+                            quit_app = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(
+                                ui,
+                                &c,
+                                tr(lang, "Setuju & Lanjutkan", "Agree & Continue"),
+                                self.disclaimer_checkbox_checked,
+                                c.green,
+                            )
+                            .clicked()
+                            {
+                                accept_now = true;
+                            }
+                        });
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(
+                                ui,
+                                &c,
+                                tr(lang, "Tutup", "Close"),
+                                true,
+                                c.accent_btn,
+                            )
+                            .clicked()
+                            {
+                                close_review = true;
+                            }
+                        });
+                    }
+                });
+            });
+
+        if toggle_lang {
+            self.settings.language = match self.settings.language {
+                Language::Id => Language::En,
+                Language::En => Language::Id,
+            };
+            self.persist_settings();
+        }
+        if accept_now && self.disclaimer_checkbox_checked {
+            self.settings.accept_disclaimer(Local::now().timestamp());
+            self.show_disclaimer_modal = false;
+            self.persist_settings();
+            self.log("Disclaimer & Persetujuan Penggunaan disetujui.");
+        }
+        if close_review {
+            self.show_disclaimer_modal = false;
+        }
+        if quit_app {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn render_update_available_modal(&mut self, ctx: &egui::Context, backdrop_id: egui::Id) {
@@ -7900,21 +8219,23 @@ impl ColkeApp {
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
-                    ui.checkbox(
-                        &mut self.bug_report_include_device,
-                        tr(
+                    ui.label(
+                        RichText::new(tr(
                             lang,
-                            "Sertakan info model HP & versi OS (anonim, tanpa nomor serial)",
-                            "Attach phone model & OS version (anonymous, no serial number)",
-                        ),
+                            "Info model HP & versi OS otomatis disertakan ke Metri untuk mempercepat analisa pengembang.",
+                            "Device model & OS version are automatically attached to Metri for faster developer diagnostics.",
+                        ))
+                        .size(11.5)
+                        .color(c.text_secondary),
                     );
                     if !self.bug_report_is_feedback {
+                        ui.add_space(4.0);
                         ui.checkbox(
                             &mut self.bug_report_include_logs,
                             tr(
                                 lang,
-                                "Sertakan 25 baris log terakhir (serial, IP LAN & username otomatis disensor)",
-                                "Attach last 25 log lines (serials, LAN IPs & usernames auto-scrubbed)",
+                                "Sertakan 25 baris log terakhir untuk pelacakan error",
+                                "Attach last 25 log lines for error troubleshooting",
                             ),
                         );
                     }
@@ -8674,7 +8995,10 @@ impl eframe::App for ColkeApp {
         }
 
         let scope = ui.scope_id();
-        if self.is_force_update_locked() {
+        if !self.is_disclaimer_accepted() {
+            // Mandatory User Risk & Liability Disclaimer must be checked and accepted first.
+            self.render_disclaimer_modal(ui.ctx(), scope.with("modal_disclaimer_bg"));
+        } else if self.is_force_update_locked() {
             // Mandatory Force Update locks out all other modals so the user cannot bypass it.
             self.render_update_available_modal(ui.ctx(), scope.with("modal_update_bg"));
         } else {
@@ -8688,6 +9012,7 @@ impl eframe::App for ColkeApp {
             self.render_smart_clean_modal(ui.ctx(), scope.with("modal_smart_clean_bg"));
             kpi_view::render_kpi_modal(self, ui.ctx(), scope.with("modal_kpi_bg"));
             self.render_scrcpy_modal(ui.ctx(), scope.with("modal_scrcpy_bg"));
+            self.render_disclaimer_modal(ui.ctx(), scope.with("modal_disclaimer_bg"));
         }
     }
 }
