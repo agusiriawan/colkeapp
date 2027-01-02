@@ -2,6 +2,13 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.5] - 2027-01-02
+
+### Fixed
+- **Unduhan Google Platform-Tools (ADB) Tahan Gangguan & Offline-Aware (`src/network.rs`, `src/app.rs`, Metri Issue `#22`)**:
+  - Menambahkan retry otomatis hingga 3x dengan *backoff* pada `download_official_platform_tools()` untuk gangguan jaringan sementara.
+  - Mendeteksi kondisi perangkat offline / gagal resolusi DNS (`is_offline_network_error`) dan menampilkan panduan ramah ID/EN agar pengguna menyambungkan internet atau memilih binary `adb` lokal, serta mencatatnya secara bersih sebagai diagnostik `ADB_DOWNLOAD_OFFLINE`.
+
 ## [1.8.4] - 2027-01-02
 
 ### Fixed

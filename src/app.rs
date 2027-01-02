@@ -2775,19 +2775,40 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Download ADB failed: {e}"));
-                            self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "error",
-                                severity: "error",
-                                category: "adb",
-                                error_code: "ADB_DOWNLOAD_FAILED".into(),
-                                title: "Official Google Platform-Tools download failed".into(),
-                                message: e.clone(),
-                                stack_trace: String::new(),
-                                device: None,
-                                tags: vec!["adb".into(), "download".into()],
-                                payload: None,
-                            });
-                            self.toast = Some((e, c.red));
+                            if crate::network::is_offline_network_error(&e) {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: "info",
+                                    category: "adb",
+                                    error_code: "ADB_DOWNLOAD_OFFLINE".into(),
+                                    title: "Google Platform-Tools download skipped (offline / DNS unreachable)".into(),
+                                    message: e.clone(),
+                                    stack_trace: String::new(),
+                                    device: None,
+                                    tags: vec!["adb".into(), "download".into(), "offline".into()],
+                                    payload: None,
+                                });
+                                let hint = if self.settings.language == Language::En {
+                                    "No internet connection (DNS lookup failed) while downloading ADB Platform-Tools. Connect to the internet and retry, or select a local adb binary."
+                                } else {
+                                    "Tidak ada koneksi internet (DNS gagal) saat mengunduh ADB Platform-Tools. Sambungkan internet lalu coba lagi, atau pilih file adb lokal."
+                                };
+                                self.toast = Some((hint.into(), c.amber));
+                            } else {
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "error",
+                                    severity: "error",
+                                    category: "adb",
+                                    error_code: "ADB_DOWNLOAD_FAILED".into(),
+                                    title: "Official Google Platform-Tools download failed".into(),
+                                    message: e.clone(),
+                                    stack_trace: String::new(),
+                                    device: None,
+                                    tags: vec!["adb".into(), "download".into()],
+                                    payload: None,
+                                });
+                                self.toast = Some((e, c.red));
+                            }
                         }
                     }
                 }

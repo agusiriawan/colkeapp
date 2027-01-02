@@ -38,18 +38,56 @@ pub fn platform_tools_download_url() -> &'static str {
     }
 }
 
+/// Returns true when a network error indicates the user's machine is offline or DNS is unreachable
+/// rather than an application bug (used to keep Metri telemetry clean for Metri #22).
+pub fn is_offline_network_error(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    low.contains("failed to lookup address")
+        || low.contains("nodename nor servname")
+        || low.contains("no such host")
+        || low.contains("temporary failure in name resolution")
+        || low.contains("dns")
+        || low.contains("network is unreachable")
+        || low.contains("no route to host")
+        || low.contains("os error 11001")
+        || low.contains("os error 11002")
+        || low.contains("getaddrinfo")
+}
+
 /// Downloads Google's official Android Platform-Tools ZIP and extracts `adb` locally.
 pub fn download_official_platform_tools() -> Result<PathBuf, String> {
     init_tls();
     let url = platform_tools_download_url();
-    let bytes: Vec<u8> = ureq::get(url)
-        .call()
-        .map_err(|e| format!("Gagal mengunduh Google Platform-Tools: {e}"))?
-        .body_mut()
-        .with_config()
-        .limit(50 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("Gagal membaca file platform-tools: {e}"))?;
+    let mut last_err = String::new();
+    let mut bytes_opt: Option<Vec<u8>> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(800 * attempt as u64));
+        }
+        match ureq::get(url).call() {
+            Ok(mut resp) => match resp
+                .body_mut()
+                .with_config()
+                .limit(50 * 1024 * 1024)
+                .read_to_vec()
+            {
+                Ok(buf) => {
+                    bytes_opt = Some(buf);
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("Gagal membaca file platform-tools: {e}");
+                }
+            },
+            Err(e) => {
+                last_err = format!("Gagal mengunduh Google Platform-Tools: {e}");
+                if is_offline_network_error(&last_err) {
+                    break;
+                }
+            }
+        }
+    }
+    let bytes = bytes_opt.ok_or(last_err)?;
 
     let dest_root = history_dir();
     fs::create_dir_all(&dest_root)
@@ -924,5 +962,15 @@ mod tests {
         assert!(fallback.force_update);
         assert_eq!(fallback.latest_tag, "v2.0.0");
         assert_eq!(fallback.policy_source, "Metri");
+    }
+
+    #[test]
+    fn detects_offline_network_errors() {
+        assert!(is_offline_network_error(
+            "Gagal mengunduh Google Platform-Tools: io: failed to lookup address information: nodename nor servname provided, or not known"
+        ));
+        assert!(is_offline_network_error("dns error: no such host"));
+        assert!(is_offline_network_error("Network is unreachable"));
+        assert!(!is_offline_network_error("File ZIP tidak valid: corrupt"));
     }
 }

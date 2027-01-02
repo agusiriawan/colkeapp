@@ -154,6 +154,18 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.5",
+        date: "2027-01-02",
+        headline_id: "Unduhan ADB Platform-Tools Retry 3x & Deteksi Jaringan Offline / DNS",
+        headline_en: "3x Retry for Google ADB Platform-Tools Downloads & Offline/DNS Awareness",
+        items: &[ChangelogItem {
+            tag: "FIXED",
+            kind: ChangeKind::Improved,
+            text_id: "**Retry 3x + Deteksi Offline pada Unduhan Google Platform-Tools (`#22`)**: otomatis mencoba ulang saat koneksi tersendat, dan menampilkan pesan panduan ramah ID/EN bila perangkat sedang offline / DNS tidak terjangkau.",
+            text_en: "**3x Retry + Offline/DNS Detection for Google Platform-Tools Download (`#22`)**: automatically retries transient transfer drops and shows a clear reconnect/local-ADB hint when offline.",
+        }],
+    },
+    ChangelogRelease {
         version: "v1.8.4",
         date: "2027-01-02",
         headline_id: "Fix Windows 11 Pro Zero Flashing Window: Seluruh Subprocess ADB, PowerShell, scrcpy & SSH 100% Senyap",
