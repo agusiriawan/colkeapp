@@ -15,10 +15,10 @@ use crate::models::{
     CompletionSummary, DebloatAction, DeviceFormFactor, DeviceInfo, DeviceTuneState,
     HibernateAppEntry, HistoryStore, JunkScanReport, KnownPackageMeta, KpiScope, MediaCleanResult,
     MediaFileEntry, MemoryScanReport, PackageEntry, Preset, RamInfo, ThermalHealthReport,
-    UpdateCheckInfo, format_bytes, is_wireless_serial,
+    UpdateCheckInfo, UpdateDownloadOutcome, format_bytes, is_wireless_serial,
 };
 use crate::network::{
-    APP_VERSION, check_app_updates, download_official_platform_tools, download_release_asset,
+    APP_VERSION, check_app_updates, download_official_platform_tools, download_or_apply_update,
     load_cached_uad_database, sync_uad_database,
 };
 use crate::perf;
@@ -695,7 +695,7 @@ enum WorkerEvent {
         silent: bool,
         res: Result<UpdateCheckInfo, String>,
     },
-    UpdateDownloadDone(Result<PathBuf, String>),
+    UpdateDownloadDone(Result<UpdateDownloadOutcome, String>),
     WirelessResult(Result<String, String>),
     WirelessPairOutcome {
         ip: String,
@@ -942,6 +942,8 @@ pub struct ColkeApp {
     pub show_update_modal: bool,
     pub hide_update_banner_session: bool,
     pub downloaded_update_path: Option<PathBuf>,
+    pub inplace_updated_exe_path: Option<PathBuf>,
+    pending_relaunch_close: bool,
     auto_prompted_update_tag: Option<String>,
     pending_auto_update_modal: bool,
 
@@ -1143,6 +1145,8 @@ impl ColkeApp {
             show_update_modal: false,
             hide_update_banner_session: false,
             downloaded_update_path: None,
+            inplace_updated_exe_path: None,
+            pending_relaunch_close: false,
             auto_prompted_update_tag: None,
             pending_auto_update_modal: false,
             show_bug_report_modal: false,
@@ -1648,21 +1652,41 @@ impl ColkeApp {
         });
     }
 
-    pub fn trigger_download_update_installer(&mut self, url: String, filename: String) {
+    pub fn trigger_download_update_installer(
+        &mut self,
+        url: String,
+        filename: String,
+        sha256_url: Option<String>,
+    ) {
         if self.is_busy() {
             return;
         }
         let lang = self.settings.language;
-        self.busy_message = Some(format!(
-            "{} {filename}...",
-            tr(lang, "Mengunduh update", "Downloading update")
-        ));
+        self.busy_message = Some(if cfg!(target_os = "windows") {
+            format!(
+                "{} ({filename})...",
+                tr(
+                    lang,
+                    "Mengunduh & menimpa ColkeApp.exe tanpa .zip",
+                    "Downloading & replacing ColkeApp.exe in place",
+                )
+            )
+        } else {
+            format!(
+                "{} {filename}...",
+                tr(lang, "Mengunduh update", "Downloading update")
+            )
+        });
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(WorkerEvent::LogLine(format!(
-                "Downloading release asset {filename} from GitHub..."
-            )));
-            let res = download_release_asset(&url, &filename);
+            let _ = tx.send(WorkerEvent::LogLine(if cfg!(target_os = "windows") {
+                format!(
+                    "Downloading {filename} in memory for Windows in-place ColkeApp.exe replacement..."
+                )
+            } else {
+                format!("Downloading release asset {filename} from GitHub...")
+            }));
+            let res = download_or_apply_update(&url, &filename, sha256_url.as_deref());
             let _ = tx.send(WorkerEvent::UpdateDownloadDone(res));
         });
     }
@@ -2954,16 +2978,26 @@ impl ColkeApp {
                 }
                 WorkerEvent::UpdateDownloadDone(res) => {
                     self.busy_message = None;
+                    let lang = self.settings.language;
                     match res {
-                        Ok(path) => {
+                        Ok(UpdateDownloadOutcome::DownloadedFile(path)) => {
                             let fname = path
                                 .file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("ColkeApp update")
                                 .to_string();
                             self.log(format!("Update installer downloaded: {}", path.display()));
-                            self.toast =
-                                Some((format!("Update diunduh ke Downloads: {fname}"), c.green));
+                            self.toast = Some((
+                                format!(
+                                    "{}: {fname}",
+                                    tr(
+                                        lang,
+                                        "Update diunduh ke Downloads",
+                                        "Update downloaded to Downloads",
+                                    )
+                                ),
+                                c.green,
+                            ));
                             self.downloaded_update_path = Some(path.clone());
                             reveal_in_file_manager(&path, true);
                             #[cfg(target_os = "macos")]
@@ -2976,20 +3010,81 @@ impl ColkeApp {
                                 self.show_update_modal = false;
                             }
                         }
+                        Ok(UpdateDownloadOutcome::ReplacedInPlace {
+                            target_exe,
+                            asset_name,
+                        }) => {
+                            self.log(format!(
+                                "In-place Windows update applied from {asset_name} -> {} (no .zip saved to Downloads).",
+                                target_exe.display()
+                            ));
+                            self.emit_telemetry(TelemetryReportBuilder {
+                                event_type: "diagnostic",
+                                severity: "info",
+                                category: "update",
+                                error_code: "UPDATE_INPLACE_REPLACED".into(),
+                                title: "Windows ColkeApp.exe replaced in place".into(),
+                                message: format!(
+                                    "Replaced {} from {asset_name}",
+                                    target_exe.display()
+                                ),
+                                stack_trace: String::new(),
+                                device: None,
+                                tags: vec!["update".into(), "windows".into(), "in-place".into()],
+                                payload: None,
+                            });
+                            self.inplace_updated_exe_path = Some(target_exe.clone());
+                            match spawn_relaunch_updated_exe(&target_exe) {
+                                Ok(()) => {
+                                    self.log(
+                                        "Relaunching updated ColkeApp.exe and closing current window...",
+                                    );
+                                    self.toast = Some((
+                                        tr(
+                                            lang,
+                                            "ColkeApp.exe berhasil ditimpa! Memulai ulang versi terbaru...",
+                                            "ColkeApp.exe updated in place! Restarting new version...",
+                                        )
+                                        .into(),
+                                        c.green,
+                                    ));
+                                    self.pending_relaunch_close = true;
+                                }
+                                Err(e) => {
+                                    self.log(format!(
+                                        "Updated ColkeApp.exe in place, manual reopen needed ({e})."
+                                    ));
+                                    self.toast = Some((
+                                        tr(
+                                            lang,
+                                            "ColkeApp.exe sudah ditimpa ke versi terbaru! Tutup lalu buka ulang ColkeApp.exe.",
+                                            "ColkeApp.exe was updated in place! Close and reopen ColkeApp.exe.",
+                                        )
+                                        .into(),
+                                        c.green,
+                                    ));
+                                }
+                            }
+                        }
                         Err(e) => {
-                            self.log(format!("Update download failed: {e}"));
-                            let transient = telemetry::is_transient_network_error(&e);
+                            self.log(format!("Update download/apply failed: {e}"));
+                            let transient = telemetry::is_transient_network_error(&e)
+                                || crate::network::is_offline_network_error(&e);
                             self.emit_telemetry(TelemetryReportBuilder {
                                 event_type: if transient { "diagnostic" } else { "error" },
                                 severity: if transient { "info" } else { "warning" },
                                 category: "update",
                                 error_code: if transient {
                                     "UPDATE_DOWNLOAD_NETWORK_ERROR".into()
+                                } else if cfg!(target_os = "windows") {
+                                    "UPDATE_INPLACE_FAILED".into()
                                 } else {
                                     "UPDATE_DOWNLOAD_FAILED".into()
                                 },
                                 title: if transient {
                                     "Release installer download interrupted by network reset".into()
+                                } else if cfg!(target_os = "windows") {
+                                    "Windows in-place ColkeApp.exe update failed".into()
                                 } else {
                                     "Release installer download failed".into()
                                 },
@@ -7623,7 +7718,7 @@ impl ColkeApp {
         let mut recheck_now = false;
         let mut quit_app = false;
         let mut open_downloaded: Option<PathBuf> = None;
-        let mut trigger_download: Option<(String, String)> = None;
+        let mut trigger_download: Option<(String, String, Option<String>)> = None;
 
         let win_title = if forced {
             tr(
@@ -7736,6 +7831,56 @@ impl ColkeApp {
                     ui.add_space(8.0);
                 }
 
+                // Post-update confirmation card (Windows in-place replacement succeeded)
+                if let Some(exe_path) = self.inplace_updated_exe_path.clone() {
+                    Frame::new()
+                        .fill(c.green_bg)
+                        .stroke(Stroke::new(1.1, c.green))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "ColkeApp.exe berhasil ditimpa ke versi terbaru!",
+                                            "ColkeApp.exe replaced with the latest version!",
+                                        ))
+                                        .strong()
+                                        .size(12.0)
+                                        .color(c.green),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} — {}",
+                                            exe_path.display(),
+                                            tr(
+                                                lang,
+                                                "tanpa file .zip di Downloads. Jendela akan restart otomatis.",
+                                                "no .zip saved to Downloads. Restarting automatically.",
+                                            )
+                                        ))
+                                        .size(11.2)
+                                        .color(c.text_secondary),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .button(tr(lang, "Buka Folder", "Reveal File"))
+                                            .clicked()
+                                        {
+                                            open_downloaded = Some(exe_path);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+
                 // Post-download installation confirmation card (especially clear during Force Update)
                 if let Some(dl_path) = self.downloaded_update_path.clone() {
                     let fname = dl_path
@@ -7810,11 +7955,19 @@ impl ColkeApp {
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new(tr(
-                                            lang,
-                                            "Installer Cocok untuk Komputer Anda:",
-                                            "Matched Installer for Your Computer:",
-                                        ))
+                                        RichText::new(if cfg!(target_os = "windows") {
+                                            tr(
+                                                lang,
+                                                "Update Langsung (Menimpa ColkeApp.exe):",
+                                                "In-Place Update (Replaces ColkeApp.exe):",
+                                            )
+                                        } else {
+                                            tr(
+                                                lang,
+                                                "Installer Cocok untuk Komputer Anda:",
+                                                "Matched Installer for Your Computer:",
+                                            )
+                                        })
                                         .size(11.0)
                                         .color(c.accent)
                                         .strong(),
@@ -7832,7 +7985,13 @@ impl ColkeApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let btn_lbl = if forced {
+                                        let btn_lbl = if cfg!(target_os = "windows") {
+                                            if forced {
+                                                tr(lang, "Update & Timpa Sekarang", "Update & Restart Now")
+                                            } else {
+                                                tr(lang, "Update & Timpa Otomatis", "Update & Restart")
+                                            }
+                                        } else if forced {
                                             tr(lang, "Update Sekarang", "Update Now")
                                         } else {
                                             tr(lang, "Download Installer", "Download Installer")
@@ -7846,7 +8005,11 @@ impl ColkeApp {
                                         )
                                         .clicked()
                                         {
-                                            trigger_download = Some((url.clone(), name.clone()));
+                                            trigger_download = Some((
+                                                url.clone(),
+                                                name.clone(),
+                                                info.asset_sha256_url.clone(),
+                                            ));
                                         }
                                     },
                                 );
@@ -7929,6 +8092,20 @@ impl ColkeApp {
                                     );
                                 });
                         });
+                }
+
+                #[cfg(target_os = "windows")]
+                {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Mode hemat storage (Windows): ColkeApp mengunduh biner ringan, menimpa ColkeApp.exe lama langsung, lalu restart otomatis — tanpa menyimpan file .zip di Downloads.",
+                            "Storage-saving mode (Windows): ColkeApp downloads the lightweight binary, overwrites ColkeApp.exe in place, and restarts automatically — no .zip saved to Downloads.",
+                        ))
+                        .size(11.0)
+                        .color(c.muted),
+                    );
                 }
 
                 #[cfg(target_os = "macos")]
@@ -8017,8 +8194,8 @@ impl ColkeApp {
         if quit_app {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if let Some((url, name)) = trigger_download {
-            self.trigger_download_update_installer(url, name);
+        if let Some((url, name, sha256_url)) = trigger_download {
+            self.trigger_download_update_installer(url, name, sha256_url);
         }
     }
 
@@ -8362,6 +8539,11 @@ impl ColkeApp {
 impl eframe::App for ColkeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if self.pending_relaunch_close {
+            self.pending_relaunch_close = false;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.maybe_poll_usb_hotplug(ui.ctx());
         self.maybe_poll_github_updates(ui.ctx());
 
@@ -8880,7 +9062,7 @@ impl eframe::App for ColkeApp {
                             && self.settings.dismissed_update_tag.as_deref()
                                 != Some(upd.latest_tag.as_str())))
                 {
-                    let mut dl_now: Option<(String, String)> = None;
+                    let mut dl_now: Option<(String, String, Option<String>)> = None;
                     let mut open_modal = false;
                     let mut skip_ver = false;
                     let banner_fg = if upd.force_update { c.red } else { c.amber };
@@ -8982,15 +9164,19 @@ impl eframe::App for ColkeApp {
                                             && ui
                                                 .add_enabled(
                                                     !busy,
-                                                    egui::Button::new(tr(
-                                                        lang,
-                                                        "Unduh",
-                                                        "Download",
-                                                    )),
+                                                    egui::Button::new(if cfg!(target_os = "windows") {
+                                                        tr(lang, "Update & Timpa", "Update in Place")
+                                                    } else {
+                                                        tr(lang, "Unduh", "Download")
+                                                    }),
                                                 )
                                                 .clicked()
                                         {
-                                            dl_now = Some((url.clone(), name.clone()));
+                                            dl_now = Some((
+                                                url.clone(),
+                                                name.clone(),
+                                                upd.asset_sha256_url.clone(),
+                                            ));
                                         }
                                         if primary_button(
                                             ui,
@@ -9020,8 +9206,8 @@ impl eframe::App for ColkeApp {
                     if open_modal {
                         self.show_update_modal = true;
                     }
-                    if let Some((url, name)) = dl_now {
-                        self.trigger_download_update_installer(url, name);
+                    if let Some((url, name, sha256_url)) = dl_now {
+                        self.trigger_download_update_installer(url, name, sha256_url);
                     }
                 }
 
@@ -9313,6 +9499,23 @@ fn should_auto_popup_update_modal(
     auto_check_updates
         && dismissed_tag != Some(latest_tag)
         && already_prompted_tag != Some(latest_tag)
+}
+
+fn spawn_relaunch_updated_exe(exe: &Path) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(exe);
+    for arg in std::env::args().skip(1) {
+        if matches!(
+            arg.as_str(),
+            "--glow" | "--opengl" | "--software" | "--warp" | "--safe-mode"
+        ) {
+            cmd.arg(arg);
+        }
+    }
+    cmd.arg("--post-update-cleanup");
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().map(|_| ())
 }
 
 #[cfg(test)]

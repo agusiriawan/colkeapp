@@ -1,8 +1,11 @@
 use crate::history::{history_dir, uad_cache_path};
-use crate::models::{KnownPackageMeta, PackageCategory, SafetyTier, UpdateCheckInfo};
+use crate::models::{
+    KnownPackageMeta, PackageCategory, SafetyTier, UpdateCheckInfo, UpdateDownloadOutcome,
+};
+use flate2::read::GzDecoder;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -326,16 +329,20 @@ fn uad_entry_to_meta(pkg: &str, entry: &serde_json::Value) -> Option<KnownPackag
     })
 }
 
-/// Returns the expected release asset suffix for the current OS & CPU architecture.
-pub fn expected_release_asset_suffix() -> &'static str {
+/// Returns the prioritized release asset suffixes for the current OS & CPU architecture.
+///
+/// On Windows, in-app updates prefer the lightweight EXE-only `.exe.gz` (~9.4 MB, no redundant
+/// `platform-tools`), falling back to raw `.exe` or `.zip` (still extracted in RAM to overwrite
+/// `ColkeApp.exe` in place without leaving `.zip` files in Downloads).
+pub fn expected_release_asset_suffixes() -> &'static [&'static str] {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "macos-arm64.dmg"
+        &["macos-arm64.dmg"]
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "macos-x64.dmg"
+        &["macos-x64.dmg"]
     } else if cfg!(target_os = "windows") {
-        "windows-x64.zip"
+        &["windows-x64.exe.gz", "windows-x64.exe", "windows-x64.zip"]
     } else {
-        "linux-x64.tar.gz"
+        &["linux-x64.tar.gz"]
     }
 }
 
@@ -525,6 +532,7 @@ pub fn merge_update_info(
                 // Clear mismatched older asset so the user doesn't accidentally download an outdated binary
                 gh.asset_name = None;
                 gh.asset_download_url = None;
+                gh.asset_sha256_url = None;
                 gh.asset_size_bytes = 0;
             }
 
@@ -616,6 +624,7 @@ pub fn merge_update_info(
                 release_url,
                 asset_name: None,
                 asset_download_url: None,
+                asset_sha256_url: None,
                 asset_size_bytes: 0,
                 is_newer,
                 force_update,
@@ -643,13 +652,26 @@ pub fn check_latest_github_release() -> Result<UpdateCheckInfo, String> {
         .read_to_string()
         .map_err(|e| format!("Gagal membaca respons GitHub Releases: {e}"))?;
 
-    parse_github_release_json(&json_text, APP_VERSION, expected_release_asset_suffix())
+    parse_github_release_json_with_suffixes(
+        &json_text,
+        APP_VERSION,
+        expected_release_asset_suffixes(),
+    )
 }
 
+#[cfg(test)]
 pub fn parse_github_release_json(
     json_text: &str,
     current_ver: &str,
     asset_suffix: &str,
+) -> Result<UpdateCheckInfo, String> {
+    parse_github_release_json_with_suffixes(json_text, current_ver, &[asset_suffix])
+}
+
+pub fn parse_github_release_json_with_suffixes(
+    json_text: &str,
+    current_ver: &str,
+    asset_suffixes: &[&str],
 ) -> Result<UpdateCheckInfo, String> {
     let val: serde_json::Value =
         serde_json::from_str(json_text).map_err(|e| format!("JSON release tidak valid: {e}"))?;
@@ -685,19 +707,33 @@ pub fn parse_github_release_json(
 
     let mut asset_name = None;
     let mut asset_download_url = None;
+    let mut asset_sha256_url = None;
     let mut asset_size_bytes = 0u64;
 
     if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
         for asset in assets {
             let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if name.ends_with(asset_suffix) {
-                asset_name = Some(name.to_string());
-                asset_download_url = asset
+            if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
+                asset_sha256_url = asset
                     .get("browser_download_url")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                asset_size_bytes = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
                 break;
+            }
+        }
+        'outer: for suffix in asset_suffixes {
+            let suffix_low = suffix.to_ascii_lowercase();
+            for asset in assets {
+                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if name.to_ascii_lowercase().ends_with(&suffix_low) {
+                    asset_name = Some(name.to_string());
+                    asset_download_url = asset
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    asset_size_bytes = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                    break 'outer;
+                }
             }
         }
     }
@@ -717,6 +753,7 @@ pub fn parse_github_release_json(
         release_url,
         asset_name,
         asset_download_url,
+        asset_sha256_url,
         asset_size_bytes,
         is_newer,
         force_update,
@@ -726,10 +763,471 @@ pub fn parse_github_release_json(
     })
 }
 
-/// Downloads a matched ColkeApp release installer (`.dmg` / `.zip` / `.tar.gz`) into the user's
-/// Downloads folder (or ColkeApp `updates/` fallback).
-pub fn download_release_asset(url: &str, filename: &str) -> Result<PathBuf, String> {
+/// Pure-Rust FIPS 180-4 SHA-256 digest (hex-encoded lowercase) used to verify downloaded updates
+/// against GitHub Release `SHA256SUMS.txt` without adding external crates.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}
+
+pub fn parse_sha256sums_for_asset(sums_text: &str, filename: &str) -> Option<String> {
+    let target = filename.trim();
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let clean_name = name.trim_start_matches('*');
+        if clean_name.eq_ignore_ascii_case(target)
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn download_bytes_with_retry(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     init_tls();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .build();
+    let agent: ureq::Agent = config.into();
+
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(600 * attempt as u64));
+        }
+        match agent
+            .get(url)
+            .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+            .call()
+        {
+            Ok(mut resp) => match resp.body_mut().with_config().limit(max_bytes).read_to_vec() {
+                Ok(b) if !b.is_empty() => return Ok(b),
+                Ok(_) => {
+                    last_err = "File update yang diunduh kosong.".into();
+                }
+                Err(e) => {
+                    last_err = format!("Gagal membaca file update: {e}");
+                }
+            },
+            Err(e) => {
+                last_err = format!("Gagal mengunduh update dari GitHub: {e}");
+                if is_offline_network_error(&last_err) {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn verify_downloaded_asset_sha256(
+    bytes: &[u8],
+    filename: &str,
+    sha256_url: Option<&str>,
+) -> Result<(), String> {
+    let Some(url) = sha256_url.filter(|u| !u.trim().is_empty()) else {
+        return Ok(());
+    };
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(12)))
+        .build();
+    let agent: ureq::Agent = config.into();
+
+    let mut sums_text: Option<String> = None;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        if let Ok(mut resp) = agent
+            .get(url)
+            .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+            .call()
+            && let Ok(text) = resp
+                .body_mut()
+                .with_config()
+                .limit(256 * 1024)
+                .read_to_string()
+        {
+            sums_text = Some(text);
+            break;
+        }
+    }
+
+    if let Some(txt) = sums_text
+        && let Some(expected) = parse_sha256sums_for_asset(&txt, filename)
+    {
+        let actual = sha256_hex(bytes);
+        if actual != expected {
+            return Err(format!(
+                "Verifikasi SHA-256 untuk {filename} gagal (unduhan rusak/terpotong). Coba ulangi update."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates that `bytes` represent a valid 64-bit Windows GUI PE executable (`MZ` + `PE\0\0` +
+/// `IMAGE_FILE_MACHINE_AMD64` + PE32+ + `IMAGE_SUBSYSTEM_WINDOWS_GUI`).
+pub fn validate_windows_pe_header(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 0x100 || &bytes[0..2] != b"MZ" {
+        return Err(
+            "File update bukan executable Windows (.exe) yang valid (header MZ tidak ditemukan)."
+                .into(),
+        );
+    }
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    if pe_offset + 0x60 > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return Err("Header PE pada ColkeApp.exe baru tidak valid atau terpotong.".into());
+    }
+    let machine = u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]);
+    if machine != 0x8664 {
+        return Err(format!(
+            "Arsitektur executable tidak cocok (ditemukan 0x{machine:04x}, diharapkan x64 0x8664)."
+        ));
+    }
+    let opt_off = pe_offset + 24;
+    let magic = u16::from_le_bytes([bytes[opt_off], bytes[opt_off + 1]]);
+    if magic != 0x20B {
+        return Err("Header PE32+ pada ColkeApp.exe baru tidak valid.".into());
+    }
+    let subsystem = u16::from_le_bytes([bytes[opt_off + 68], bytes[opt_off + 69]]);
+    if subsystem != 2 {
+        return Err(format!(
+            "Subsystem Windows executable tidak valid (ditemukan {subsystem}, diharapkan GUI=2)."
+        ));
+    }
+    Ok(())
+}
+
+/// Extracts ONLY the `ColkeApp.exe` payload in memory from a `.exe.gz`, raw `.exe`, or `.zip`
+/// release asset — never saving any `.zip` file to disk.
+pub fn extract_windows_exe_payload(bytes: &[u8], asset_name: &str) -> Result<Vec<u8>, String> {
+    const MAX_EXE_BYTES: u64 = 120 * 1024 * 1024;
+    let low = asset_name.to_ascii_lowercase();
+
+    let exe_bytes = if low.ends_with(".exe.gz") {
+        let decoder = GzDecoder::new(Cursor::new(bytes));
+        let mut out = Vec::new();
+        decoder
+            .take(MAX_EXE_BYTES + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("Gagal mengekstrak biner update (.exe.gz): {e}"))?;
+        if out.len() as u64 > MAX_EXE_BYTES {
+            return Err("Ukuran ColkeApp.exe melebihi batas aman (120 MB).".into());
+        }
+        out
+    } else if low.ends_with(".zip") {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| format!("Arsip ZIP update tidak valid: {e}"))?;
+        let mut found: Option<Vec<u8>> = None;
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Gagal membaca entri ZIP update #{i}: {e}"))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(rel) = entry.enclosed_name() else {
+                continue;
+            };
+            if rel
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+            {
+                continue;
+            }
+            let is_colke_exe = rel
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("ColkeApp.exe"));
+            if is_colke_exe {
+                let mut buf = Vec::new();
+                entry
+                    .take(MAX_EXE_BYTES + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("Gagal membaca ColkeApp.exe dari ZIP update: {e}"))?;
+                if buf.len() as u64 > MAX_EXE_BYTES {
+                    return Err("Ukuran ColkeApp.exe di dalam ZIP melebihi batas aman.".into());
+                }
+                found = Some(buf);
+                break;
+            }
+        }
+        found.ok_or_else(|| {
+            "ColkeApp.exe tidak ditemukan di dalam paket rilis Windows.".to_string()
+        })?
+    } else if low.ends_with(".exe") {
+        bytes.to_vec()
+    } else {
+        return Err(format!(
+            "Format paket update Windows tidak dikenali: {asset_name}"
+        ));
+    };
+
+    validate_windows_pe_header(&exe_bytes)?;
+    Ok(exe_bytes)
+}
+
+/// Detects when Windows Explorer launched `ColkeApp.exe` directly from inside a temporary `.zip`
+/// preview folder (`%TEMP%\Temp1_ColkeApp-....zip\ColkeApp.exe`).
+pub fn is_running_from_zip_preview(exe_path: &Path) -> bool {
+    let norm = exe_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    (norm.contains("/appdata/local/temp/") || norm.contains("/temp/")) && norm.contains(".zip/")
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 7 {
+                    std::thread::sleep(Duration::from_millis(150 + (attempt as u64 * 50)));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
+}
+
+/// Atomically replaces `target_exe` in place using the same-directory NTFS rename-swap pattern:
+/// 1. Write & flush new binary to `<exe>.new`
+/// 2. Rename running `<exe>` -> `<exe>.old` (permitted on Windows NTFS while running!)
+/// 3. Rename `<exe>.new` -> `<exe>` (with AV-resilient retry + automatic rollback on failure)
+///
+/// Cleanup of `<exe>.old` happens automatically right after the new process starts.
+pub fn replace_executable_in_place(
+    target_exe: &Path,
+    new_exe_bytes: &[u8],
+) -> Result<PathBuf, String> {
+    if is_running_from_zip_preview(target_exe) {
+        return Err(
+            "ColkeApp sedang dijalankan dari dalam pratinjau file ZIP sementara. Ekstrak folder ColkeApp ke folder permanen (mis. C:\\ColkeApp) terlebih dahulu agar fitur timpa otomatis bisa menyimpan versi baru."
+                .into(),
+        );
+    }
+
+    let parent = target_exe.parent().ok_or_else(|| {
+        format!(
+            "Tidak dapat menentukan folder instalasi untuk {}",
+            target_exe.display()
+        )
+    })?;
+    let exe_name = target_exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Nama file ColkeApp.exe tidak valid.".to_string())?;
+
+    let staged_path = parent.join(format!("{exe_name}.new"));
+    let _ = fs::remove_file(&staged_path);
+
+    {
+        let mut staged_file = fs::File::create(&staged_path).map_err(|e| {
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                format!(
+                    "Folder instalasi ({}) tidak dapat ditulis. Jalankan ColkeApp sebagai Administrator atau pindahkan ke folder pengguna (mis. C:\\ColkeApp).",
+                    parent.display()
+                )
+            } else {
+                format!("Gagal menyiapkan file update {}: {e}", staged_path.display())
+            }
+        })?;
+        staged_file
+            .write_all(new_exe_bytes)
+            .and_then(|()| staged_file.sync_all())
+            .map_err(|e| {
+                let _ = fs::remove_file(&staged_path);
+                format!("Gagal menulis ColkeApp.exe baru ke disk: {e}")
+            })?;
+    }
+
+    // Pick a clean backup name in the same directory; fall back to PID suffix if a prior `.old` is locked.
+    let primary_backup = parent.join(format!("{exe_name}.old"));
+    let backup_path = if primary_backup.exists() && fs::remove_file(&primary_backup).is_err() {
+        parent.join(format!("{exe_name}.old.{}", std::process::id()))
+    } else {
+        primary_backup
+    };
+
+    if let Err(e) = rename_with_retry(target_exe, &backup_path) {
+        let _ = fs::remove_file(&staged_path);
+        return Err(format!(
+            "Gagal menukar ColkeApp.exe lama ({}): {e}",
+            target_exe.display()
+        ));
+    }
+
+    if let Err(e) = rename_with_retry(&staged_path, target_exe) {
+        // Automatic rollback so the existing executable is never lost.
+        let _ = rename_with_retry(&backup_path, target_exe);
+        let _ = fs::remove_file(&staged_path);
+        return Err(format!(
+            "Gagal menerapkan ColkeApp.exe baru (rollback otomatis selesai): {e}"
+        ));
+    }
+
+    Ok(target_exe.to_path_buf())
+}
+
+/// Removes leftover `<exe>.old*` and `<exe>.new*` sibling files left by an in-place Windows update.
+/// Returns how many matching sibling files still remain (e.g. still locked while the previous process exits).
+pub fn cleanup_stale_update_siblings(current_exe: &Path) -> usize {
+    let Some(parent) = current_exe.parent() else {
+        return 0;
+    };
+    let Some(exe_name) = current_exe.file_name().and_then(|s| s.to_str()) else {
+        return 0;
+    };
+    let old_prefix = format!("{exe_name}.old").to_ascii_lowercase();
+    let new_prefix = format!("{exe_name}.new").to_ascii_lowercase();
+
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+
+    let mut remaining = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let low = name.to_string_lossy().to_ascii_lowercase();
+        if low.starts_with(&old_prefix) || low.starts_with(&new_prefix) {
+            let path = entry.path();
+            if path.is_file() && fs::remove_file(&path).is_err() {
+                remaining += 1;
+            }
+        }
+    }
+    remaining
+}
+
+/// Downloads a Windows release asset (`.exe.gz`, `.exe`, or `.zip` fallback) into RAM, verifies its
+/// SHA-256 + Windows x64 GUI PE header, and overwrites the running `ColkeApp.exe` in place without
+/// saving any `.zip` file to `Downloads/`.
+pub fn apply_windows_inplace_update(
+    url: &str,
+    filename: &str,
+    sha256_url: Option<&str>,
+) -> Result<UpdateDownloadOutcome, String> {
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Gagal membaca lokasi ColkeApp.exe saat ini: {e}"))?;
+    if is_running_from_zip_preview(&current_exe) {
+        return Err(
+            "ColkeApp sedang dijalankan dari dalam pratinjau file ZIP sementara. Ekstrak folder ColkeApp ke folder permanen (mis. C:\\ColkeApp) terlebih dahulu agar update bisa menimpa ColkeApp.exe langsung."
+                .into(),
+        );
+    }
+
+    let raw_bytes = download_bytes_with_retry(url, 80 * 1024 * 1024)?;
+    verify_downloaded_asset_sha256(&raw_bytes, filename, sha256_url)?;
+    let exe_bytes = extract_windows_exe_payload(&raw_bytes, filename)?;
+    if exe_bytes.len() < 512 * 1024 {
+        return Err("Ukuran ColkeApp.exe hasil unduhan terlalu kecil / tidak lengkap.".into());
+    }
+
+    let target_exe = replace_executable_in_place(&current_exe, &exe_bytes)?;
+    Ok(UpdateDownloadOutcome::ReplacedInPlace {
+        target_exe,
+        asset_name: filename.to_string(),
+    })
+}
+
+/// Downloads a matched ColkeApp release installer (`.dmg` / `.tar.gz`) into the user's
+/// Downloads folder (or ColkeApp `updates/` fallback) and verifies its SHA-256 if available.
+pub fn download_release_asset(
+    url: &str,
+    filename: &str,
+    sha256_url: Option<&str>,
+) -> Result<PathBuf, String> {
     let safe_name: String = filename
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -743,51 +1241,30 @@ pub fn download_release_asset(url: &str, filename: &str) -> Result<PathBuf, Stri
         .map_err(|e| format!("Gagal membuat folder unduhan {}: {e}", dest_dir.display()))?;
     let dest_path = dest_dir.join(&safe_name);
 
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(90)))
-        .build();
-    let agent: ureq::Agent = config.into();
-
-    let mut last_err = String::new();
-    let mut bytes_opt: Option<Vec<u8>> = None;
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(600 * attempt as u64));
-        }
-        match agent
-            .get(url)
-            .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
-            .call()
-        {
-            Ok(mut resp) => match resp
-                .body_mut()
-                .with_config()
-                .limit(80 * 1024 * 1024)
-                .read_to_vec()
-            {
-                Ok(b) if !b.is_empty() => {
-                    bytes_opt = Some(b);
-                    break;
-                }
-                Ok(_) => {
-                    last_err = "File installer yang diunduh kosong.".into();
-                }
-                Err(e) => {
-                    last_err = format!("Gagal membaca installer update: {e}");
-                }
-            },
-            Err(e) => {
-                last_err = format!("Gagal mengunduh update dari GitHub: {e}");
-            }
-        }
-    }
-    let bytes = bytes_opt.ok_or(last_err)?;
+    let bytes = download_bytes_with_retry(url, 80 * 1024 * 1024)?;
+    verify_downloaded_asset_sha256(&bytes, filename, sha256_url)?;
 
     let tmp = dest_path.with_extension("download");
     fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis file installer: {e}"))?;
     fs::rename(&tmp, &dest_path).map_err(|e| format!("Gagal menyimpan file installer: {e}"))?;
 
     Ok(dest_path)
+}
+
+/// Dispatches platform-appropriate update installation:
+/// - **Windows**: downloads the lightweight EXE binary in memory and replaces `ColkeApp.exe`
+///   in place (zero `.zip` saved in `Downloads/`).
+/// - **macOS / Linux**: downloads the `.dmg` / `.tar.gz` installer into `Downloads/`.
+pub fn download_or_apply_update(
+    url: &str,
+    filename: &str,
+    sha256_url: Option<&str>,
+) -> Result<UpdateDownloadOutcome, String> {
+    if cfg!(target_os = "windows") {
+        apply_windows_inplace_update(url, filename, sha256_url)
+    } else {
+        download_release_asset(url, filename, sha256_url).map(UpdateDownloadOutcome::DownloadedFile)
+    }
 }
 
 pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
@@ -972,5 +1449,178 @@ mod tests {
         assert!(is_offline_network_error("dns error: no such host"));
         assert!(is_offline_network_error("Network is unreachable"));
         assert!(!is_offline_network_error("File ZIP tidak valid: corrupt"));
+    }
+
+    fn synthetic_windows_x64_gui_pe(extra_payload: &[u8]) -> Vec<u8> {
+        let mut pe = vec![0u8; 0x200];
+        pe[0..2].copy_from_slice(b"MZ");
+        let pe_off: u32 = 0x80;
+        pe[0x3c..0x40].copy_from_slice(&pe_off.to_le_bytes());
+        let off = pe_off as usize;
+        pe[off..off + 4].copy_from_slice(b"PE\0\0");
+        pe[off + 4..off + 6].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
+        let opt = off + 24;
+        pe[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes()); // PE32+
+        pe[opt + 68..opt + 70].copy_from_slice(&2u16.to_le_bytes()); // IMAGE_SUBSYSTEM_WINDOWS_GUI
+        pe.extend_from_slice(extra_payload);
+        pe
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors_and_parses_sha256sums() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        let sums = "\
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ColkeApp-v1.8.6-windows-x64.exe.gz\n\
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *ColkeApp-v1.8.6-windows-x64.zip\n";
+        assert_eq!(
+            parse_sha256sums_for_asset(sums, "ColkeApp-v1.8.6-windows-x64.exe.gz").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(
+            parse_sha256sums_for_asset(sums, "ColkeApp-v1.8.6-windows-x64.zip").as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+        assert_eq!(parse_sha256sums_for_asset(sums, "missing.exe"), None);
+    }
+
+    #[test]
+    fn windows_asset_selection_prefers_exe_gz_and_captures_sha256_url() {
+        let win_suffixes = &["windows-x64.exe.gz", "windows-x64.exe", "windows-x64.zip"];
+        let json_both = r###"{
+            "tag_name": "v1.8.6",
+            "name": "ColkeApp v1.8.6",
+            "published_at": "2027-01-03T10:00:00Z",
+            "html_url": "https://github.com/agusiriawan/colkeapp/releases/tag/v1.8.6",
+            "body": "In-place Windows update!",
+            "assets": [
+                {"name": "ColkeApp-v1.8.6-windows-x64.zip", "size": 14300000, "browser_download_url": "https://example.com/win.zip"},
+                {"name": "ColkeApp-v1.8.6-windows-x64.exe.gz", "size": 9380000, "browser_download_url": "https://example.com/win.exe.gz"},
+                {"name": "SHA256SUMS.txt", "size": 420, "browser_download_url": "https://example.com/SHA256SUMS.txt"}
+            ]
+        }"###;
+        let info =
+            parse_github_release_json_with_suffixes(json_both, "1.8.5", win_suffixes).unwrap();
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("ColkeApp-v1.8.6-windows-x64.exe.gz")
+        );
+        assert_eq!(
+            info.asset_download_url.as_deref(),
+            Some("https://example.com/win.exe.gz")
+        );
+        assert_eq!(
+            info.asset_sha256_url.as_deref(),
+            Some("https://example.com/SHA256SUMS.txt")
+        );
+
+        // Older release without `.exe.gz` falls back cleanly to `.zip` (still extracted in RAM).
+        let json_zip_only = r###"{
+            "tag_name": "v1.8.5",
+            "name": "ColkeApp v1.8.5",
+            "published_at": "2027-01-02T10:00:00Z",
+            "html_url": "https://github.com/agusiriawan/colkeapp/releases/tag/v1.8.5",
+            "body": "Legacy release",
+            "assets": [
+                {"name": "ColkeApp-v1.8.5-windows-x64.zip", "size": 14300000, "browser_download_url": "https://example.com/v185.zip"}
+            ]
+        }"###;
+        let fallback =
+            parse_github_release_json_with_suffixes(json_zip_only, "1.8.4", win_suffixes).unwrap();
+        assert_eq!(
+            fallback.asset_name.as_deref(),
+            Some("ColkeApp-v1.8.5-windows-x64.zip")
+        );
+    }
+
+    #[test]
+    fn extracts_and_validates_windows_pe_from_exe_gz_and_zip_in_memory() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        let exe_v2 = synthetic_windows_x64_gui_pe(b"COLKEAPP_V2_PAYLOAD");
+        validate_windows_pe_header(&exe_v2).unwrap();
+
+        // 1. `.exe.gz` decompression & PE check
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&exe_v2).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        let out_gz =
+            extract_windows_exe_payload(&gz_bytes, "ColkeApp-v1.8.6-windows-x64.exe.gz").unwrap();
+        assert_eq!(out_gz, exe_v2);
+
+        // 2. `.zip` in-memory extraction of ONLY `ColkeApp.exe`
+        let mut zip_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("platform-tools/adb.exe", opts).unwrap();
+            zw.write_all(b"dummy adb").unwrap();
+            zw.start_file("ColkeApp.exe", opts).unwrap();
+            zw.write_all(&exe_v2).unwrap();
+            zw.finish().unwrap();
+        }
+        let out_zip =
+            extract_windows_exe_payload(zip_buf.get_ref(), "ColkeApp-v1.8.5-windows-x64.zip")
+                .unwrap();
+        assert_eq!(out_zip, exe_v2);
+
+        // 3. Rejects non-PE / HTML error pages and console-subsystem binaries
+        assert!(extract_windows_exe_payload(b"<html>502 Bad Gateway</html>", "a.exe").is_err());
+        let mut console_pe = exe_v2.clone();
+        console_pe[0x80 + 24 + 68..0x80 + 24 + 70].copy_from_slice(&3u16.to_le_bytes()); // CUI=3
+        assert!(validate_windows_pe_header(&console_pe).is_err());
+    }
+
+    #[test]
+    fn replaces_executable_in_place_and_cleans_up_old_siblings() {
+        assert!(is_running_from_zip_preview(Path::new(
+            r"C:\Users\Agus\AppData\Local\Temp\Temp1_ColkeApp-v1.8.5-windows-x64.zip\ColkeApp.exe"
+        )));
+        assert!(!is_running_from_zip_preview(Path::new(
+            r"C:\ColkeApp\ColkeApp.exe"
+        )));
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("colkeapp_inplace_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(tmp_dir.join("platform-tools")).unwrap();
+
+        let exe_path = tmp_dir.join("ColkeApp.exe");
+        let adb_path = tmp_dir.join("platform-tools").join("adb.exe");
+        let v1_bytes = synthetic_windows_x64_gui_pe(b"VERSION_1_8_5");
+        let v2_bytes = synthetic_windows_x64_gui_pe(b"VERSION_1_8_6");
+
+        fs::write(&exe_path, &v1_bytes).unwrap();
+        fs::write(&adb_path, b"keep-my-platform-tools").unwrap();
+
+        let replaced = replace_executable_in_place(&exe_path, &v2_bytes).unwrap();
+        assert_eq!(replaced, exe_path);
+        assert_eq!(fs::read(&exe_path).unwrap(), v2_bytes);
+        assert_eq!(
+            fs::read(tmp_dir.join("ColkeApp.exe.old")).unwrap(),
+            v1_bytes
+        );
+        assert!(!tmp_dir.join("ColkeApp.exe.new").exists());
+        assert_eq!(fs::read(&adb_path).unwrap(), b"keep-my-platform-tools");
+
+        let remaining = cleanup_stale_update_siblings(&exe_path);
+        assert_eq!(remaining, 0);
+        assert!(!tmp_dir.join("ColkeApp.exe.old").exists());
+        assert!(exe_path.is_file());
+        assert!(adb_path.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

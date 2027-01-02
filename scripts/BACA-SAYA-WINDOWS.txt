@@ -14,6 +14,10 @@ CARA MENJALANKAN (3 LANGKAH MUDAH):
 3. JIKA LAYAR KOSONG / LAPTOP LAMA / VM:
    Klik 2x "Run-ColkeApp-SafeMode.bat" untuk membuka ColkeApp dalam
    mode grafis kompatibilitas (Microsoft WARP Software Renderer).
+4. UPDATE VERSI BARU (HEMAT STORAGE):
+   Saat ada versi baru, cukup klik "Update & Timpa Otomatis" di dalam
+   aplikasi — ColkeApp langsung menimpa ColkeApp.exe lama & restart
+   otomatis tanpa menyimpan file .zip berulang kali di Downloads.
 
 QUICKSTART (ENGLISH):
 1. Extract the entire ZIP archive before launching.
@@ -22,6 +26,8 @@ QUICKSTART (ENGLISH):
    "Run anyway".
 3. On older GPUs / Remote Desktop / VMs, double-click
    "Run-ColkeApp-SafeMode.bat".
+4. Future updates replace ColkeApp.exe in place & restart automatically
+   without filling up Downloads with .zip archives.
 
 Official Downloads: https://appx.reatoz.com/apps/colkeapp
 GitHub Releases   : https://github.com/agusiriawan/colkeapp/releases

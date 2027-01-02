@@ -702,11 +702,14 @@ pub fn is_adb_disconnect_error(err: &str) -> bool {
         || (lower.contains("adb") && lower.contains("closed"))
 }
 
-/// Detects ADB RSA unauthorized errors emitted when a phone hasn't accepted or revoked
-/// the USB Debugging RSA prompt (`adb.exe: device unauthorized. This adb server's $ADB_VENDOR_KEYS...`).
+/// Detects ADB RSA unauthorized or in-progress authorization errors emitted when a phone
+/// hasn't accepted/revoked the USB Debugging RSA prompt or is still completing the RSA handshake
+/// right after an ADB daemon restart (`adb.exe: device unauthorized` / `device still authorizing`).
 pub fn is_adb_unauthorized_error(err: &str) -> bool {
     let lower = err.to_lowercase();
     lower.contains("device unauthorized")
+        || lower.contains("device still authorizing")
+        || lower.contains("still authorizing")
         || lower.contains("adb_vendor_keys")
         || (lower.contains("adb") && lower.contains("unauthorized"))
 }
@@ -1144,6 +1147,12 @@ mod tests {
         assert!(!is_adb_disconnect_error("Failure [not installed for 0]"));
         assert!(is_adb_unauthorized_error(
             "adb.exe: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set"
+        ));
+        assert!(is_adb_unauthorized_error(
+            "adb server version (40) doesn't match this client (41); killing...\r\n* daemon started successfully\r\nadb.exe: device still authorizing"
+        ));
+        assert!(is_adb_unauthorized_error(
+            "* daemon not running; starting now at tcp:5037\r\n* daemon started successfully\r\nadb.exe: device still authorizing"
         ));
         assert!(!is_adb_unauthorized_error("Failure [-1000]"));
         assert!(is_transient_network_error(

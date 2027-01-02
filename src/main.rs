@@ -293,11 +293,30 @@ fn show_windows_startup_error_dialog(summary: &str, log_path: Option<&std::path:
 #[cfg(not(target_os = "windows"))]
 fn show_windows_startup_error_dialog(_summary: &str, _log_path: Option<&std::path::Path>) {}
 
+fn cleanup_stale_update_files_on_startup(args: &[String]) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let post_update = args.iter().any(|a| a == "--post-update-cleanup");
+    std::thread::spawn(move || {
+        let max_attempts = if post_update { 40 } else { 1 };
+        for attempt in 0..max_attempts {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if network::cleanup_stale_update_siblings(&exe) == 0 {
+                break;
+            }
+        }
+    });
+}
+
 fn main() -> eframe::Result {
     init_tls();
     telemetry::install_panic_hook();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    cleanup_stale_update_files_on_startup(&args);
     if args.iter().any(|a| a == "--version" || a == "-V") {
         attach_parent_console_if_available();
         println!("ColkeApp v{}", network::APP_VERSION);

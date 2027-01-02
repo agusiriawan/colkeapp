@@ -2,6 +2,18 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.6] - 2027-01-02
+
+### Added
+- **Update Langsung Timpa `ColkeApp.exe` di Windows — Hemat Storage Tanpa File `.zip` (`src/network.rs`, `src/app.rs`, `src/main.rs`, `.github/workflows/release.yml`)**:
+  - Rilis Windows kini menyertakan paket updater biner ringan **`ColkeApp-<tag>-windows-x64.exe.gz`** (~9,4 MB, ~35% lebih kecil dibanding `.zip` penuh 14,3 MB karena tidak mengunduh ulang `platform-tools/`).
+  - Saat update dari dalam aplikasi di Windows, ColkeApp mengunduh biner baru di RAM, memverifikasi **SHA-256** (`SHA256SUMS.txt`) + header **Windows x64 GUI PE**, menukar `ColkeApp.exe` lama secara atomik (NTFS rename-swap dengan retry tahan scan antivirus & rollback otomatis), langsung restart ke versi baru, dan menghapus `ColkeApp.exe.old` otomatis (~200 ms) — **0 file `.zip` tersisa di `Downloads/`**.
+  - Fallback otomatis ke ekstraksi in-memory dari `.zip` untuk rilis lama, dilengkapi penjaga anti-timpa pada folder pratinjau ZIP sementara (`%TEMP%\...zip\`).
+
+### Fixed
+- **Penanganan Transisi ADB `device still authorizing` saat Daemon Restart (`src/adb.rs`, `src/telemetry.rs`, Metri Issue `#4`)**:
+  - Menambahkan auto-retry 1x (jeda 1,2 detik) pada `list_packages_u0()` saat `adb.exe` melaporkan `device still authorizing` tepat setelah restart server versi berbeda (`40 -> 41`), serta mengklasifikasikannya secara akurat sebagai diagnostik `ADB_UNAUTHORIZED` dengan panduan otorisasi USB Debugging.
+
 ## [1.8.5] - 2027-01-02
 
 ### Fixed

@@ -1303,12 +1303,24 @@ pub struct UpdateCheckInfo {
     pub release_url: String,
     pub asset_name: Option<String>,
     pub asset_download_url: Option<String>,
+    pub asset_sha256_url: Option<String>,
     pub asset_size_bytes: u64,
     pub is_newer: bool,
     pub force_update: bool,
     pub min_required_version: Option<String>,
     pub force_reason: Option<String>,
     pub policy_source: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateDownloadOutcome {
+    /// Downloaded a release archive/installer into Downloads (macOS `.dmg`, Linux `.tar.gz`).
+    DownloadedFile(std::path::PathBuf),
+    /// Windows in-place update replaced the running `ColkeApp.exe` directly without saving a `.zip`.
+    ReplacedInPlace {
+        target_exe: std::path::PathBuf,
+        asset_name: String,
+    },
 }
 
 #[derive(Debug, Clone)]

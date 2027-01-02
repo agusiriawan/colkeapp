@@ -154,6 +154,26 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.6",
+        date: "2027-01-02",
+        headline_id: "Update Langsung Timpa ColkeApp.exe di Windows (Hemat Storage Tanpa .zip) & Fix ADB still authorizing",
+        headline_en: "Windows In-Place ColkeApp.exe Self-Update (Zero Leftover .zip) & ADB still authorizing Fix",
+        items: &[
+            ChangelogItem {
+                tag: "ADDED",
+                kind: ChangeKind::Added,
+                text_id: "**Update Hemat Storage di Windows (Timpa `ColkeApp.exe` + Restart Otomatis)**: mengunduh paket biner ringan `.exe.gz` (~9,4 MB, tanpa mengunduh ulang `platform-tools`), memverifikasi SHA-256 & header Windows x64 GUI PE, menimpa `ColkeApp.exe` lama secara atomik dengan rollback otomatis, restart ke versi terbaru, lalu membersihkan file sementara — **tanpa menyimpan file `.zip` di `Downloads/`**.",
+                text_en: "**Storage-Saving Windows In-Place Update (Overwrite `ColkeApp.exe` + Auto-Restart)**: downloads a lightweight `.exe.gz` binary (~9.4 MB, skipping redundant `platform-tools`), verifies SHA-256 & Windows x64 GUI PE headers, swaps `ColkeApp.exe` atomically with rollback protection, restarts into the new version, and deletes temporary `.old` files automatically — zero leftover `.zip` in `Downloads/`.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "**Auto-Retry Transisi `device still authorizing` (`#4`)**: menunggu sejenak & mencoba ulang otomatis saat `adb.exe` baru saja me-restart daemon (`server 40 -> 41`), serta menampilkan panduan otorisasi USB Debugging jika RSA belum disetujui.",
+                text_en: "**Auto-Retry for Transient `device still authorizing` (`#4`)**: pauses briefly and retries once right after ADB daemon restarts (`server 40 -> 41`), and cleanly classifies pending RSA prompts as informational `ADB_UNAUTHORIZED`.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.8.5",
         date: "2027-01-02",
         headline_id: "Unduhan ADB Platform-Tools Retry 3x & Deteksi Jaringan Offline / DNS",
@@ -1029,11 +1049,19 @@ fn render_about_and_credits(app: &mut ColkeApp, ui: &mut Ui, c: &ThemeColors, la
                                     .strong(),
                                 );
                                 if ui
-                                    .button(tr(
-                                        lang,
-                                        "Lihat & Download Installer",
-                                        "View & Download Installer",
-                                    ))
+                                    .button(if cfg!(target_os = "windows") {
+                                        tr(
+                                            lang,
+                                            "Lihat & Update Langsung",
+                                            "View & Update in Place",
+                                        )
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Lihat & Download Installer",
+                                            "View & Download Installer",
+                                        )
+                                    })
                                     .clicked()
                                 {
                                     open_upd_modal = true;

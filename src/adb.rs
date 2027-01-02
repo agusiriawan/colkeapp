@@ -1033,6 +1033,23 @@ impl AdbClient {
             {
                 return Ok(out);
             }
+            Err(e) if e.to_ascii_lowercase().contains("still authorizing") => {
+                // Right after ADB restarts a mismatched server (e.g. version 40 -> 41 on Windows),
+                // trusted devices briefly report `device still authorizing` for ~1s while RSA settles.
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                match self.shell(serial, &pm_u0) {
+                    Ok(out)
+                        if !pm_output_has_shell_exception(&out)
+                            && !pm_output_has_option_error(&out) =>
+                    {
+                        return Ok(out);
+                    }
+                    Err(e2) if e2.to_ascii_lowercase().contains("still authorizing") => {
+                        return Err(e2);
+                    }
+                    Ok(_) | Err(_) => {}
+                }
+            }
             Ok(_) | Err(_) => {}
         }
 
