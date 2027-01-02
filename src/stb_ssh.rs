@@ -1,3 +1,4 @@
+use crate::adb::background_command;
 use crate::stb_flasher::StbServerStack;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -234,7 +235,7 @@ fn build_ssh_command(
     };
     let port = if cfg.port == 0 { 22 } else { cfg.port };
 
-    let mut cmd = Command::new("ssh");
+    let mut cmd = background_command("ssh");
     cmd.args([
         "-o",
         "StrictHostKeyChecking=accept-new",
@@ -627,7 +628,7 @@ pub fn launch_interactive_ssh_terminal(
     #[cfg(target_os = "windows")]
     {
         let cmd_str = format!("ssh -p {port} {user}@{host}");
-        let res = Command::new("cmd")
+        let res = background_command("cmd")
             .args(["/C", "start", "cmd", "/K", &cmd_str])
             .spawn();
         match res {

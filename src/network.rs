@@ -131,29 +131,23 @@ fn extract_zip_safely(bytes: &[u8], dest_root: &Path) -> Result<(), String> {
 }
 
 fn stop_running_adb_before_extract(adb_path: &Path) {
-    use std::process::{Command, Stdio};
+    use crate::adb::background_command;
+    use std::process::Stdio;
 
     if adb_path.is_file() {
-        let mut cmd = Command::new(adb_path);
-        cmd.arg("kill-server")
+        let _ = background_command(adb_path)
+            .arg("kill-server")
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let _ = cmd.status();
+            .stderr(Stdio::null())
+            .status();
     }
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        let _ = background_command("taskkill")
             .args(["/F", "/IM", "adb.exe"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
             .status();
         std::thread::sleep(Duration::from_millis(250));
     }

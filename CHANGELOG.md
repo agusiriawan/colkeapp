@@ -2,6 +2,14 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.4] - 2027-01-02
+
+### Fixed
+- **Hilangkan Kedipan Jendela Terminal / Konsol di Windows 11 Pro (`src/adb.rs`, `src/remote.rs`, `src/stb_ssh.rs`, `src/stb_flasher.rs`, `src/network.rs`)**:
+  - Menambahkan helper terpusat `background_command()` dengan flag Windows `CREATE_NO_WINDOW` (`0x0800_0000`) untuk seluruh pemanggilan subprocess konsol (`adb.exe`, `where`, `powershell`, `scrcpy`, `ssh`, `cmd`).
+  - Memastikan proses startup, pemindaian paket, *Live Remote*, dan *USB hotplug polling* latar belakang di Windows 10/11 Pro berjalan **100% senyap tanpa jendela berkedip**.
+  - Menambahkan `-WindowStyle Hidden -STA` pada PowerShell *OpenFileDialog* (sideload APK & pilih image STB Armbian) serta unit test penjaga regresi (`windows_console_spawns_use_background_command`).
+
 ## [1.8.3] - 2027-01-02
 
 ### Fixed

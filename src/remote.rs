@@ -1,13 +1,13 @@
 //! Built-in Live Android Screen Preview + Interactive Tap/Swipe/Key Remote over ADB,
 //! plus 1-click `scrcpy` auto-discovery & high-FPS launcher.
 
+use crate::adb::background_command;
 use crate::models::DeviceFormFactor;
 use chrono::Local;
 use egui::{ColorImage, Pos2, Rect};
 use image::imageops::FilterType;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -226,7 +226,7 @@ impl RemoteController {
         thread::spawn(move || {
             let xs = x.to_string();
             let ys = y.to_string();
-            let _ = Command::new(&adb_binary)
+            let _ = background_command(&adb_binary)
                 .args(["-s", &serial, "shell", "input", "tap", &xs, &ys])
                 .output();
             thread::sleep(Duration::from_millis(160));
@@ -262,7 +262,7 @@ impl RemoteController {
                 y2.to_string(),
                 duration_ms.to_string(),
             ];
-            let _ = Command::new(&adb_binary).args(&args).output();
+            let _ = background_command(&adb_binary).args(&args).output();
             thread::sleep(Duration::from_millis(180));
             if let Some(w) = wake {
                 let _ = w.send(());
@@ -274,7 +274,7 @@ impl RemoteController {
     pub fn send_keyevent(&mut self, adb_binary: String, serial: String, keycode: &'static str) {
         let wake = self.wake_tx.clone();
         thread::spawn(move || {
-            let _ = Command::new(&adb_binary)
+            let _ = background_command(&adb_binary)
                 .args(["-s", &serial, "shell", "input", "keyevent", keycode])
                 .output();
             thread::sleep(Duration::from_millis(170));
@@ -292,7 +292,7 @@ impl RemoteController {
         }
         let wake = self.wake_tx.clone();
         thread::spawn(move || {
-            let _ = Command::new(&adb_binary)
+            let _ = background_command(&adb_binary)
                 .args(["-s", &serial, "shell", "input", "text", &escaped])
                 .output();
             thread::sleep(Duration::from_millis(170));
@@ -318,7 +318,7 @@ pub fn capture_screen_frame(adb_binary: &str, serial: &str) -> Result<RemoteFram
 
 /// Raw binary-safe PNG bytes from `adb exec-out screencap -p`.
 pub fn capture_raw_png_bytes(adb_binary: &str, serial: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new(adb_binary)
+    let out = background_command(adb_binary)
         .args(["-s", serial, "exec-out", "screencap", "-p"])
         .output()
         .map_err(|e| format!("Gagal menjalankan screencap: {e}"))?;
@@ -500,7 +500,7 @@ pub fn find_scrcpy_binary() -> Option<String> {
     } else {
         "which"
     };
-    if let Ok(output) = Command::new(lookup_cmd).arg("scrcpy").output()
+    if let Ok(output) = background_command(lookup_cmd).arg("scrcpy").output()
         && output.status.success()
         && let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
     {
@@ -523,7 +523,7 @@ pub fn launch_scrcpy(
 ) -> Result<String, String> {
     let tag = form_factor.scrcpy_tag();
     let title = format!("ColkeApp Remote — {tag} · {device_title}");
-    Command::new(scrcpy_bin)
+    background_command(scrcpy_bin)
         .env("ADB", adb_bin)
         .args(["-s", serial, "--window-title", &title])
         .spawn()

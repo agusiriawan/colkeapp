@@ -154,6 +154,26 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.4",
+        date: "2027-01-02",
+        headline_id: "Fix Windows 11 Pro Zero Flashing Window: Seluruh Subprocess ADB, PowerShell, scrcpy & SSH 100% Senyap",
+        headline_en: "Windows 11 Pro Zero Flashing Window Fix: Silent CREATE_NO_WINDOW Across All ADB, PowerShell, scrcpy & SSH Subprocesses",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "**Hilangkan Kedipan Jendela Terminal / CMD di Windows 11 Pro (`CREATE_NO_WINDOW`)**: menambahkan helper terpusat `background_command()` ber-flag `0x0800_0000` pada seluruh 22 titik pemanggilan `adb.exe`, `where`, `powershell`, `scrcpy`, `ssh`, dan `cmd` sehingga tidak ada lagi jendela hitam yang berkedip saat startup maupun *USB auto-monitor*.",
+                text_en: "**Eliminated Flashing Terminal / Console Windows on Windows 11 Pro (`CREATE_NO_WINDOW`)**: routed all 22 `adb.exe`, `where`, `powershell`, `scrcpy`, `ssh`, and `cmd` subprocess calls through a shared `0x0800_0000` helper so startup and background USB polling stay 100% flicker-free.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Dialog File Picker Windows Lebih Bersih + Guard Test Regresi**: menambahkan `-WindowStyle Hidden -STA` pada file picker Windows (APK & Armbian `.img`) dan unit test otomatis agar subprocess tanpa `CREATE_NO_WINDOW` tidak pernah lolos lagi.",
+                text_en: "**Cleaner Windows File Pickers & Automated Regression Guard**: added `-WindowStyle Hidden -STA` to Windows file pickers (APK & Armbian `.img`) plus an automated source-audit unit test preventing bare Windows console spawns.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.8.3",
         date: "2027-01-02",
         headline_id: "Perbaikan Stabilitas Lintas OEM: Restore MIUI, ColorOS 13 Soft-Freeze, Android 5.1, Respawn Renderer Windows & Telemetri Bersih",

@@ -11,10 +11,30 @@ use crate::presets::{
 };
 use chrono::Local;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Windows process creation flag (`CREATE_NO_WINDOW`) that prevents console-subsystem
+/// child binaries (`adb.exe`, `where.exe`, `powershell.exe`, `scrcpy.exe`, `ssh.exe`, `cmd.exe`)
+/// from flashing a stray Console / Windows Terminal window when spawned from a pure-GUI
+/// (`windows_subsystem = "windows"`) Windows 10/11 executable.
+#[cfg(target_os = "windows")]
+pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Creates a `Command` configured to run silently without flashing a Windows console/terminal window.
+pub fn background_command<S: AsRef<OsStr>>(program: S) -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(WINDOWS_CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 /// Discovered Android Wireless Debugging endpoint reported by `adb mdns services`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +109,7 @@ impl AdbClient {
     }
 
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(&self.binary)
+        let output = background_command(&self.binary)
             .args(args)
             .output()
             .map_err(|e| format!("Gagal menjalankan ADB ({}): {e}", self.binary))?;
@@ -121,7 +141,7 @@ impl AdbClient {
     fn shell_lossy(&self, serial: &str, shell_args: &[&str]) -> String {
         let mut args = vec!["-s", serial, "shell"];
         args.extend_from_slice(shell_args);
-        match Command::new(&self.binary).args(&args).output() {
+        match background_command(&self.binary).args(&args).output() {
             Ok(out) => String::from_utf8_lossy(&out.stdout).to_string(),
             Err(_) => String::new(),
         }
@@ -2578,7 +2598,7 @@ pub fn find_adb_binary() -> Option<String> {
     } else {
         "which"
     };
-    if let Ok(output) = Command::new(lookup_cmd).arg("adb").output()
+    if let Ok(output) = background_command(lookup_cmd).arg("adb").output()
         && output.status.success()
         && let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
     {
@@ -2598,7 +2618,7 @@ pub fn open_file_default(path: &Path) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd")
+        let _ = background_command("cmd")
             .args(["/C", "start", "", &path.to_string_lossy()])
             .spawn();
     }
@@ -3999,8 +4019,15 @@ return outText"#;
     #[cfg(target_os = "windows")]
     {
         let ps = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.OpenFileDialog; $f.Multiselect=$true; $f.Filter='Android Packages (*.apk;*.apks;*.xapk)|*.apk;*.apks;*.xapk|All Files (*.*)|*.*'; if($f.ShowDialog() -eq 'OK'){ $f.FileNames -join \"`n\" }";
-        let Ok(out) = Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps])
+        let Ok(out) = background_command("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-STA",
+                "-Command",
+                ps,
+            ])
             .output()
         else {
             return Vec::new();
@@ -4634,5 +4661,60 @@ studio-99123\t_adb-tls-pairing._tcp.\t192.168.1.25:37421
             Some("10.26.70.55".to_string())
         );
         assert_eq!(parse_wlan_ipv4("127.0.0.1"), None);
+    }
+
+    #[test]
+    fn windows_console_spawns_use_background_command() {
+        // Guard against regressions that cause flashing Windows 11 Terminal / Console windows
+        // when spawning console tools (`adb.exe`, `where`, `powershell`, `scrcpy`, `ssh`, `cmd`)
+        // from our `windows_subsystem = "windows"` GUI executable.
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let allowed_bare_targets = [
+            "Command::new(program)",     // inside background_command itself
+            "Command::new(\"open\")",    // macOS GUI
+            "Command::new(\"xdg-open\"", // Linux GUI
+            "Command::new(\"explorer\"", // Windows File Explorer GUI
+            "Command::new(\"osascript\"",
+            "Command::new(\"zenity\"",
+            "Command::new(\"sw_vers\"",
+            "Command::new(\"diskutil\"",
+            "Command::new(\"lsblk\"",
+            "Command::new(\"sync\"",
+            "Command::new(\"udisksctl\"",
+            "Command::new(\"pkexec\"",
+            "Command::new(bin)", // Linux interactive terminal emulator
+            "Command::new(exe)", // GUI self-respawn (--glow/--software)
+        ];
+
+        let needle = concat!("Command::", "new(");
+        let mut stack = vec![src_dir];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                    continue;
+                }
+                let content = fs::read_to_string(&path).unwrap();
+                for (line_no, line) in content.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("//") || trimmed.starts_with('"') {
+                        continue;
+                    }
+                    if trimmed.contains(needle) {
+                        let allowed = allowed_bare_targets.iter().any(|ok| trimmed.contains(ok));
+                        assert!(
+                            allowed,
+                            "Found bare {needle} in {}:{} ({trimmed}) — use crate::adb::background_command() so Windows 11 never flashes a console window!",
+                            path.display(),
+                            line_no + 1
+                        );
+                    }
+                }
+            }
+        }
     }
 }

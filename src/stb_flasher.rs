@@ -1,4 +1,6 @@
 use crate::adb::AdbClient;
+#[cfg(target_os = "windows")]
+use crate::adb::background_command;
 use crate::history::history_dir;
 use crate::network::init_tls;
 use crate::telemetry;
@@ -8,6 +10,7 @@ use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -1183,8 +1186,15 @@ fn collect_lsblk_mounts(node: &Value, out: &mut Vec<String>) {
 #[cfg(target_os = "windows")]
 fn list_removable_disks_windows() -> Result<Vec<RemovableDisk>, String> {
     let script = "Get-Disk | Where-Object { ($_.BusType -eq 'USB' -or $_.BusType -eq 'SD') -and -not $_.IsSystem -and -not $_.IsBoot } | Select-Object Number,FriendlyName,Size,BusType | ConvertTo-Json -Compress";
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    let out = background_command("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ])
         .output()
         .map_err(|e| format!("Gagal menjalankan PowerShell Get-Disk: {e}"))?;
     if !out.status.success() {
@@ -1900,9 +1910,11 @@ fn write_raw_image_elevated(raw_img: &Path, disk: &RemovableDisk) -> Result<(), 
              try {{ $buf=New-Object byte[] (4MB); while(($n=$src.Read($buf,0,$buf.Length)) -gt 0){{ $dst.Write($buf,0,$n) }}; $dst.Flush() }} finally {{ $src.Close(); $dst.Close() }}; \
              Update-Disk -Number {disk_num}"
         );
-        let out = Command::new("powershell")
+        let out = background_command("powershell")
             .args([
                 "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
                 &format!(
                     "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',\"{}\"",
@@ -1978,9 +1990,11 @@ fn remount_and_find_boot_partition(disk: &RemovableDisk) -> Option<PathBuf> {
             .trim_start_matches("PhysicalDrive")
             .parse::<u32>()
             .ok()?;
-        let out = Command::new("powershell")
+        let out = background_command("powershell")
             .args([
                 "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
                 &format!(
                     "(Get-Partition -DiskNumber {disk_num} | Where-Object DriveLetter).DriveLetter"
@@ -2369,8 +2383,15 @@ pub fn pick_local_stb_image_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let ps = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.OpenFileDialog; $f.Filter='Armbian Images (*.img;*.img.gz)|*.img;*.img.gz|All Files (*.*)|*.*'; if($f.ShowDialog() -eq 'OK'){ Write-Output $f.FileName }";
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps])
+        let out = background_command("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-STA",
+                "-Command",
+                ps,
+            ])
             .output()
             .ok()?;
         if !out.status.success() {
