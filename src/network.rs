@@ -711,15 +711,45 @@ pub fn download_release_asset(url: &str, filename: &str) -> Result<PathBuf, Stri
         .map_err(|e| format!("Gagal membuat folder unduhan {}: {e}", dest_dir.display()))?;
     let dest_path = dest_dir.join(&safe_name);
 
-    let bytes: Vec<u8> = ureq::get(url)
-        .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
-        .call()
-        .map_err(|e| format!("Gagal mengunduh update dari GitHub: {e}"))?
-        .body_mut()
-        .with_config()
-        .limit(80 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("Gagal membaca installer update: {e}"))?;
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .build();
+    let agent: ureq::Agent = config.into();
+
+    let mut last_err = String::new();
+    let mut bytes_opt: Option<Vec<u8>> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(600 * attempt as u64));
+        }
+        match agent
+            .get(url)
+            .header("User-Agent", format!("ColkeApp/{APP_VERSION}"))
+            .call()
+        {
+            Ok(mut resp) => match resp
+                .body_mut()
+                .with_config()
+                .limit(80 * 1024 * 1024)
+                .read_to_vec()
+            {
+                Ok(b) if !b.is_empty() => {
+                    bytes_opt = Some(b);
+                    break;
+                }
+                Ok(_) => {
+                    last_err = "File installer yang diunduh kosong.".into();
+                }
+                Err(e) => {
+                    last_err = format!("Gagal membaca installer update: {e}");
+                }
+            },
+            Err(e) => {
+                last_err = format!("Gagal mengunduh update dari GitHub: {e}");
+            }
+        }
+    }
+    let bytes = bytes_opt.ok_or(last_err)?;
 
     let tmp = dest_path.with_extension("download");
     fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis file installer: {e}"))?;

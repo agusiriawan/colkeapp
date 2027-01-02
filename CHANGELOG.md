@@ -2,6 +2,27 @@
 
 All notable changes to **ColkeApp** are documented in this file.
 
+## [1.8.3] - 2027-01-02
+
+### Fixed
+- **Restore Aplikasi Sistem MIUI Tanpa Blokir `INSTALL_FAILED_USER_RESTRICTED` (`src/adb.rs`, `src/app.rs`, Metri Issue `#50`)**:
+  - `scan_packages()` kini mempertahankan status `is_system = true` untuk aplikasi sistem yang pernah di-update (seperti `com.mi.globalminusscreen` di MIUI 12.5).
+  - `restore_record()` otomatis mencoba `cmd package install-existing --user 0` / `pm install-existing` saat `adb install` dari backup APK ditolak ROM, serta menampilkan panduan jelas *"Pasang lewat USB"* jika tetap diblokir.
+- **Fallback Soft-Freeze ColorOS 13 `new state: default` (`src/adb.rs`, Metri Issue `#23`)**:
+  - Menambahkan deteksi `new state: default` pada `should_fallback_to_disable()` sehingga paket seperti `com.heytap.market` (OPPO CPH2159 / ColorOS 13) otomatis jatuh ke Tier 3 Soft-Freeze yang dapat dipulihkan.
+- **Kompatibilitas Android 5.1.1 / Legacy `pm` (`src/adb.rs`, `src/app.rs`, Metri Issue `#11`)**:
+  - `list_packages_u0()` kini mendeteksi output `Error: Unknown option: --user` / `usage: pm` pada Android 5.x/6.x (seperti OPPO A37f ColorOS 3.0) dan otomatis beralih ke `pm list packages` standar.
+- **Fallback RAM Optimizer MIUI 12.5 (`src/adb.rs`)**:
+  - Menangkap bug NPE internal MIUI 12.5 saat menjalankan `am kill-all` dan otomatis beralih ke pembersihan proses latar belakang per-paket yang aman.
+- **Penanganan ADB Unauthorized, Disconnect `255` / `-1073741510` & MDM Info (`src/telemetry.rs`, `src/app.rs`, Metri Issues `#4`, `#3`, `#5`)**:
+  - Membedakan status `device unauthorized` (`$ADB_VENDOR_KEYS`), `error: closed`, `ADB exit code Some(255)`, dan Windows `0xC000013A` (`-1073741510`) secara akurat sebagai diagnostik informatif dengan panduan pengguna, serta mencatat `mdm_detail` di telemetri MDM.
+
+### Improved
+- **Auto-Respawn Renderer `--glow` / `--software` di Windows (`src/main.rs`, Metri Issue `#25`)**:
+  - Jika terjadi panic `egui-wgpu` staging buffer atau `EventLoopError` di Windows, ColkeApp kini otomatis me-respawn proses baru dengan renderer OpenGL (`--glow`) agar aplikasi tetap berjalan tanpa crash.
+- **Retry Unduh Update 3x dengan Backoff (`src/network.rs`, `src/app.rs`, Metri Issue `#21`)**:
+  - `download_release_asset()` kini mencoba ulang hingga 3 kali saat koneksi GitHub terputus mendadak (`os error 10054` / TCP reset).
+
 ## [1.8.2] - 2027-01-01
 
 ### Improved

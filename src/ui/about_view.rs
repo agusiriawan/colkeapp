@@ -154,6 +154,32 @@ struct ChangelogRelease {
 
 const CHANGELOG_RELEASES: &[ChangelogRelease] = &[
     ChangelogRelease {
+        version: "v1.8.3",
+        date: "2027-01-02",
+        headline_id: "Perbaikan Stabilitas Lintas OEM: Restore MIUI, ColorOS 13 Soft-Freeze, Android 5.1, Respawn Renderer Windows & Telemetri Bersih",
+        headline_en: "Cross-OEM Stability Release: MIUI Restore Fallback, ColorOS 13 Soft-Freeze, Android 5.1 Support, Windows Renderer Respawn & Clean Telemetry",
+        items: &[
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Security,
+                text_id: "**Restore MIUI Tanpa Error `INSTALL_FAILED_USER_RESTRICTED` (Metri `#50`)**: aplikasi sistem yang ter-update (mis. `com.mi.globalminusscreen`) kini otomatis dipulihkan via `install-existing` bila `adb install` diblokir, lengkap dengan panduan 'Pasang lewat USB'.",
+                text_en: "**MIUI Restore Bypass for `INSTALL_FAILED_USER_RESTRICTED` (Metri `#50`)**: updated system apps (e.g. `com.mi.globalminusscreen`) now automatically fall back to `install-existing` when `adb install` is blocked, with clear 'Install via USB' guidance.",
+            },
+            ChangelogItem {
+                tag: "FIXED",
+                kind: ChangeKind::Improved,
+                text_id: "**ColorOS 13 Soft-Freeze, Fallback MIUI RAM & Android 5.1 Legacy (Metri `#23`, `#11`)**: menangani respons no-op `new state: default` (`com.heytap.market`) ke Tier 3 Soft-Freeze, fallback aman untuk bug NPE `am kill-all` MIUI 12.5, serta dukungan `pm list packages` Android 5.x/6.x.",
+                text_en: "**ColorOS 13 Soft-Freeze, MIUI RAM Fallback & Android 5.1 Legacy (Metri `#23`, `#11`)**: routes ColorOS 13 `new state: default` (`com.heytap.market`) into Tier 3 Soft-Freeze, handles MIUI 12.5 `am kill-all` NPE safely, and restores legacy `pm list packages` on Android 5.x/6.x.",
+            },
+            ChangelogItem {
+                tag: "IMPROVED",
+                kind: ChangeKind::Improved,
+                text_id: "**Auto-Respawn `--glow` Windows, Retry Unduh 3x & Diagnostik ADB Bersih (Metri `#25`, `#21`, `#4`, `#3`, `#5`)**: otomatis memulai ulang ke mode OpenGL bila terjadi panic staging-buffer `egui-wgpu`, retry 3x saat unduh update terputus (`os error 10054`), dan klasifikasi bersih untuk RSA unauthorized / disconnect.",
+                text_en: "**Windows `--glow` Auto-Respawn, 3x Update Retry & Clean ADB Diagnostics (Metri `#25`, `#21`, `#4`, `#3`, `#5`)**: respawns cleanly with OpenGL on `egui-wgpu` staging-buffer panics, retries interrupted release downloads 3x (`os error 10054`), and cleanly classifies RSA unauthorized/disconnect events.",
+            },
+        ],
+    },
+    ChangelogRelease {
         version: "v1.8.2",
         date: "2027-01-01",
         headline_id: "Windows Tahan Banting: Bebas VCRUNTIME140.dll, Fallback GPU 3-Tingkat (WARP), Tanpa Jendela CMD & Fix Lock ADB",

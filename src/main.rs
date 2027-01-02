@@ -47,6 +47,30 @@ impl RenderMode {
             RenderMode::WgpuSoftwareWarp => "WGPU Software Fallback (WARP/CPU)",
         }
     }
+
+    fn cli_flag(self) -> Option<&'static str> {
+        match self {
+            RenderMode::WgpuHardware => None,
+            RenderMode::GlowOpenGL => Some("--glow"),
+            RenderMode::WgpuSoftwareWarp => Some("--software"),
+        }
+    }
+}
+
+/// Detects `winit` single-EventLoop-per-process errors or mid-frame `egui-wgpu` panics
+/// (such as Windows DX12/Vulkan staging-buffer device-loss panics — Metri Issue #25)
+/// where a clean child respawn with the next renderer flag succeeds where in-process
+/// EventLoop recreation cannot.
+fn should_respawn_with_next_renderer(msg: &str, args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--no-respawn") {
+        return false;
+    }
+    let low = msg.to_lowercase();
+    low.contains("staging buffer")
+        || low.contains("recreat")
+        || low.contains("event loop")
+        || low.contains("egui-wgpu")
+        || low.contains("device is lost")
 }
 
 /// Computes the ordered renderer fallback chain based on CLI flags and OS.
@@ -307,25 +331,42 @@ fn main() -> eframe::Result {
             )
         }));
 
-        match run_result {
+        let failed_msg = match run_result {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(err)) => {
                 let msg = err.to_string();
                 eprintln!("ColkeApp: {} failed ({msg})", mode.label());
-                attempts.push((mode, msg));
+                attempts.push((mode, msg.clone()));
                 last_err = Some(err);
+                msg
             }
             Err(panic_payload) => {
                 let msg = format!("panic: {}", format_panic_payload(panic_payload.as_ref()));
                 eprintln!("ColkeApp: {} panicked ({msg})", mode.label());
-                attempts.push((mode, msg));
+                attempts.push((mode, msg.clone()));
+                msg
             }
-        }
+        };
 
         if idx + 1 < plan.len() {
+            let next_mode = plan[idx + 1];
+            if should_respawn_with_next_renderer(&failed_msg, &args)
+                && let Some(flag) = next_mode.cli_flag()
+                && let Ok(exe) = std::env::current_exe()
+                && std::process::Command::new(exe)
+                    .args([flag, "--no-respawn"])
+                    .spawn()
+                    .is_ok()
+            {
+                eprintln!(
+                    "ColkeApp: respawned clean process with fallback renderer {} ({flag}).",
+                    next_mode.label()
+                );
+                return Ok(());
+            }
             eprintln!(
                 "ColkeApp: retrying with fallback renderer: {}...",
-                plan[idx + 1].label()
+                next_mode.label()
             );
         }
     }
@@ -478,5 +519,17 @@ mod tests {
                 RenderMode::WgpuHardware,
             ]
         );
+        assert!(should_respawn_with_next_renderer(
+            "panic: Failed to create staging buffer for index data",
+            &[]
+        ));
+        assert!(should_respawn_with_next_renderer(
+            "EventLoopError: recreation attempt",
+            &[]
+        ));
+        assert!(!should_respawn_with_next_renderer(
+            "panic: Failed to create staging buffer for index data",
+            &["--no-respawn".to_string()]
+        ));
     }
 }

@@ -2957,12 +2957,21 @@ impl ColkeApp {
                         }
                         Err(e) => {
                             self.log(format!("Update download failed: {e}"));
+                            let transient = telemetry::is_transient_network_error(&e);
                             self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "error",
-                                severity: "warning",
+                                event_type: if transient { "diagnostic" } else { "error" },
+                                severity: if transient { "info" } else { "warning" },
                                 category: "update",
-                                error_code: "UPDATE_DOWNLOAD_FAILED".into(),
-                                title: "Release installer download failed".into(),
+                                error_code: if transient {
+                                    "UPDATE_DOWNLOAD_NETWORK_ERROR".into()
+                                } else {
+                                    "UPDATE_DOWNLOAD_FAILED".into()
+                                },
+                                title: if transient {
+                                    "Release installer download interrupted by network reset".into()
+                                } else {
+                                    "Release installer download failed".into()
+                                },
                                 message: e.clone(),
                                 stack_trace: String::new(),
                                 device: None,
@@ -3430,6 +3439,30 @@ impl ColkeApp {
                                     .to_string(),
                                     c.amber,
                                 ));
+                            } else if telemetry::is_adb_unauthorized_error(&e) {
+                                package_scan_transient_err = true;
+                                self.emit_telemetry(TelemetryReportBuilder {
+                                    event_type: "diagnostic",
+                                    severity: "info",
+                                    category: "adb",
+                                    error_code: "ADB_UNAUTHORIZED".into(),
+                                    title: "Device waiting for RSA USB debugging authorization"
+                                        .into(),
+                                    message: e,
+                                    stack_trace: String::new(),
+                                    device: self.current_device_telemetry(),
+                                    tags: vec!["adb".into(), "scan".into(), "unauthorized".into()],
+                                    payload: None,
+                                });
+                                self.toast = Some((
+                                    tr(
+                                        self.settings.language,
+                                        "HP belum mengizinkan USB Debugging — buka layar HP, tekan 'Izinkan / Allow' lalu klik Pindai Ulang.",
+                                        "Phone hasn't authorized USB Debugging — unlock phone, tap 'Allow' on the RSA prompt, and click Rescan.",
+                                    )
+                                    .to_string(),
+                                    c.amber,
+                                ));
                             } else {
                                 self.emit_telemetry(TelemetryReportBuilder {
                                     event_type: "error",
@@ -3524,7 +3557,7 @@ impl ColkeApp {
                                         if info.mdm_detected {
                                             (
                                                 "SCAN_PARTIAL_MDM",
-                                                "warning",
+                                                "info",
                                                 "Device check detected MDM / Device Owner lock",
                                             )
                                         } else if info.users.len() > 1 {
@@ -3541,12 +3574,28 @@ impl ColkeApp {
                                             )
                                         }
                                     }
-                                    crate::models::CompatibilityStatus::Unsupported => (
-                                        "SCAN_UNSUPPORTED",
-                                        "warning",
-                                        "Device check marked device as Unsupported",
-                                    ),
+                                    crate::models::CompatibilityStatus::Unsupported => {
+                                        if info.sdk_int > 0 && info.sdk_int <= 22 {
+                                            (
+                                                "SCAN_LEGACY_ANDROID",
+                                                "info",
+                                                "Legacy Android <= 5.1 device detected (limited ADB pm support)",
+                                            )
+                                        } else {
+                                            (
+                                                "SCAN_UNSUPPORTED",
+                                                "warning",
+                                                "Device check marked device as Unsupported",
+                                            )
+                                        }
+                                    }
                                 };
+                                let mdm_detail = info
+                                    .checks
+                                    .iter()
+                                    .find(|chk| chk.title.contains("MDM"))
+                                    .map(|chk| chk.detail.clone())
+                                    .unwrap_or_default();
                                 self.emit_telemetry(TelemetryReportBuilder {
                                     event_type: "diagnostic",
                                     severity: sev,
@@ -3570,6 +3619,7 @@ impl ColkeApp {
                                         "compatibility": format!("{:?}", info.compatibility),
                                         "os_flavor": info.os_flavor.label(),
                                         "mdm_detected": info.mdm_detected,
+                                        "mdm_detail": mdm_detail,
                                         "can_restore_existing": info.can_restore_existing,
                                         "users_count": info.users.len(),
                                         "wireless": is_wireless_serial(&info.serial),
@@ -3663,9 +3713,15 @@ impl ColkeApp {
                                 .map(|r| format!("{}: {}", r.package_name, r.raw_output))
                                 .collect::<Vec<_>>()
                                 .join("\n");
+                            let is_env_diag = matches!(
+                                code,
+                                "ADB_DEVICE_DISCONNECTED"
+                                    | "ADB_UNAUTHORIZED"
+                                    | "PM_INSTALL_USER_RESTRICTED"
+                            );
                             self.emit_telemetry(TelemetryReportBuilder {
-                                event_type: "error",
-                                severity: "error",
+                                event_type: if is_env_diag { "diagnostic" } else { "error" },
+                                severity: if is_env_diag { "info" } else { "error" },
                                 category: cat,
                                 error_code: code.into(),
                                 title: title.into(),

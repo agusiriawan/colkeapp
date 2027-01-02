@@ -1000,13 +1000,19 @@ impl AdbClient {
     /// Lists packages strictly for User 0 so restricted secondary profiles
     /// (such as Samsung Secure Folder user 150 or managed Work Profiles) never
     /// trigger `SecurityException: Shell does not have permission to access user N`.
+    /// Also detects legacy Android 5.x/6.x `Unknown option: --user` / `usage: pm`
+    /// outputs and falls back cleanly to flagless `pm list packages`.
     fn list_packages_u0(&self, serial: &str, flags: &[&str]) -> Result<String, String> {
         let mut pm_u0: Vec<&str> = Vec::with_capacity(5 + flags.len());
         pm_u0.extend_from_slice(&["pm", "list", "packages", "--user", "0"]);
         pm_u0.extend_from_slice(flags);
 
         match self.shell(serial, &pm_u0) {
-            Ok(out) if !pm_output_has_shell_exception(&out) => return Ok(out),
+            Ok(out)
+                if !pm_output_has_shell_exception(&out) && !pm_output_has_option_error(&out) =>
+            {
+                return Ok(out);
+            }
             Ok(_) | Err(_) => {}
         }
 
@@ -1015,22 +1021,25 @@ impl AdbClient {
         cmd_u0.extend_from_slice(flags);
 
         match self.shell(serial, &cmd_u0) {
-            Ok(out) if !pm_output_has_shell_exception(&out) => return Ok(out),
+            Ok(out)
+                if !pm_output_has_shell_exception(&out) && !pm_output_has_option_error(&out) =>
+            {
+                return Ok(out);
+            }
             Ok(out) => {
                 // Only fall back to flagless legacy `pm list packages` on older
                 // Android builds that don't understand `--user 0` (not on SecurityException).
-                if !out.to_lowercase().contains("unknown option") {
+                if !pm_output_has_option_error(&out) {
                     return Err(out.trim().to_string());
                 }
             }
             Err(e) => {
-                if !e.to_lowercase().contains("unknown option") {
-                    // Try legacy fallback only if `cmd package` itself is missing (Android < 7).
-                    if !e.to_lowercase().contains("inaccessible or not found")
-                        && !e.to_lowercase().contains("cmd: not found")
-                    {
-                        return Err(e);
-                    }
+                let low = e.to_lowercase();
+                if !pm_output_has_option_error(&e)
+                    && !low.contains("inaccessible or not found")
+                    && !low.contains("cmd: not found")
+                {
+                    return Err(e);
                 }
             }
         }
@@ -1039,7 +1048,7 @@ impl AdbClient {
         legacy.extend_from_slice(&["pm", "list", "packages"]);
         legacy.extend_from_slice(flags);
         let out = self.shell(serial, &legacy)?;
-        if pm_output_has_shell_exception(&out) {
+        if pm_output_has_shell_exception(&out) || pm_output_has_option_error(&out) {
             return Err(out.trim().to_string());
         }
         Ok(out)
@@ -1096,21 +1105,30 @@ impl AdbClient {
         for line in sys_out.lines() {
             if let Some((path, pkg, inst)) = parse_pm_list_line(line) {
                 let is_disabled = disabled_set.contains(&pkg);
-                map.entry(pkg.clone()).or_insert_with(|| PackageEntry {
-                    package_name: pkg,
-                    apk_path: path,
-                    apk_size_bytes: 0,
-                    is_system: true,
-                    is_installed_u0: true,
-                    is_disabled,
-                    installer: inst,
-                    first_install_time: None,
-                    last_used: None,
-                    launch_count: 0,
-                    is_game_flag: false,
-                    known_meta: None,
-                    auto_flag_reason: None,
-                });
+                // Ensure updated system apps (e.g. MIUI `com.mi.globalminusscreen`) that may also appear
+                // in `-3` are accurately flagged `is_system = true` so Restore uses `install-existing`
+                // without hitting MIUI's `INSTALL_FAILED_USER_RESTRICTED` USB-install lock!
+                map.entry(pkg.clone())
+                    .and_modify(|e| {
+                        e.is_system = true;
+                        e.is_installed_u0 = true;
+                        e.is_disabled = is_disabled;
+                    })
+                    .or_insert_with(|| PackageEntry {
+                        package_name: pkg,
+                        apk_path: path,
+                        apk_size_bytes: 0,
+                        is_system: true,
+                        is_installed_u0: true,
+                        is_disabled,
+                        installer: inst,
+                        first_install_time: None,
+                        last_used: None,
+                        launch_count: 0,
+                        is_game_flag: false,
+                        known_meta: None,
+                        auto_flag_reason: None,
+                    });
             }
         }
 
@@ -1412,6 +1430,26 @@ impl AdbClient {
                             "Sudah tidak terpasang di User 0 (already absent): {}",
                             err.trim()
                         ),
+                        is_system: entry.is_system,
+                        restored: false,
+                        backup_apk_dir,
+                        size_bytes: entry.apk_size_bytes,
+                    };
+                }
+                // If `pm uninstall --user 0` exited 255 with empty output (e.g. transient HyperOS
+                // shell close), verify whether the package was actually removed before reporting error.
+                if action == DebloatAction::UninstallUser0
+                    && err.to_lowercase().contains("adb exit code some(255)")
+                    && !self.is_package_installed_u0(serial, &entry.package_name)
+                {
+                    return ActionResultRecord {
+                        package_name: entry.package_name.clone(),
+                        label,
+                        action,
+                        success: true,
+                        raw_output:
+                            "Paket berhasil dihapus untuk User 0 (terverifikasi pasca exit 255)"
+                                .to_string(),
                         is_system: entry.is_system,
                         restored: false,
                         backup_apk_dir,
@@ -1962,33 +2000,57 @@ impl AdbClient {
                     args.extend(apks);
                 }
                 let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                return match self.run(&arg_refs) {
-                    Ok(out) => {
-                        let ok = out.to_lowercase().contains("success");
-                        ActionResultRecord {
+                let install_res = self.run(&arg_refs);
+                match install_res {
+                    Ok(out) if out.to_lowercase().contains("success") => {
+                        return ActionResultRecord {
                             package_name: rec.package_name.clone(),
                             label: rec.label.clone(),
                             action: DebloatAction::RestoreExisting,
-                            success: ok,
+                            success: true,
                             raw_output: out.trim().to_string(),
                             is_system: false,
-                            restored: ok,
+                            restored: true,
                             backup_apk_dir: rec.backup_apk_dir.clone(),
                             size_bytes: rec.size_bytes,
-                        }
+                        };
                     }
-                    Err(e) => ActionResultRecord {
-                        package_name: rec.package_name.clone(),
-                        label: rec.label.clone(),
-                        action: DebloatAction::RestoreExisting,
-                        success: false,
-                        raw_output: e,
-                        is_system: false,
-                        restored: false,
-                        backup_apk_dir: rec.backup_apk_dir.clone(),
-                        size_bytes: rec.size_bytes,
-                    },
-                };
+                    Ok(out) => {
+                        // Fall back to `install-existing` if the package is actually an updated system
+                        // app (e.g. MIUI `com.mi.globalminusscreen`) whose APK sideload was blocked!
+                        if let Some(sys_ok) = self.try_restore_existing_fallback(serial, rec) {
+                            return sys_ok;
+                        }
+                        let raw = format_restore_install_error(out.trim());
+                        return ActionResultRecord {
+                            package_name: rec.package_name.clone(),
+                            label: rec.label.clone(),
+                            action: DebloatAction::RestoreExisting,
+                            success: false,
+                            raw_output: raw,
+                            is_system: false,
+                            restored: false,
+                            backup_apk_dir: rec.backup_apk_dir.clone(),
+                            size_bytes: rec.size_bytes,
+                        };
+                    }
+                    Err(e) => {
+                        if let Some(sys_ok) = self.try_restore_existing_fallback(serial, rec) {
+                            return sys_ok;
+                        }
+                        return ActionResultRecord {
+                            package_name: rec.package_name.clone(),
+                            label: rec.label.clone(),
+                            action: DebloatAction::RestoreExisting,
+                            success: false,
+                            raw_output: format_restore_install_error(&e),
+                            is_system: false,
+                            restored: false,
+                            backup_apk_dir: rec.backup_apk_dir.clone(),
+                            size_bytes: rec.size_bytes,
+                        };
+                    }
+                }
             }
         }
 
@@ -2018,6 +2080,57 @@ impl AdbClient {
         }
         out.backup_apk_dir = rec.backup_apk_dir.clone();
         out
+    }
+
+    /// Tries restoring a package via Android's built-in `install-existing` (bypasses MIUI's
+    /// "Install via USB" restriction for preloaded/updated system apps like `com.mi.globalminusscreen`).
+    fn try_restore_existing_fallback(
+        &self,
+        serial: &str,
+        rec: &ActionResultRecord,
+    ) -> Option<ActionResultRecord> {
+        let try_cmd = self
+            .shell(
+                serial,
+                &[
+                    "cmd",
+                    "package",
+                    "install-existing",
+                    "--user",
+                    "0",
+                    &rec.package_name,
+                ],
+            )
+            .ok()
+            .filter(|o| {
+                !pm_output_has_shell_exception(o)
+                    && (o.to_lowercase().contains("installed")
+                        || o.to_lowercase().contains("success"))
+            })
+            .or_else(|| {
+                self.shell(serial, &["pm", "install-existing", &rec.package_name])
+                    .ok()
+                    .filter(|o| {
+                        !pm_output_has_shell_exception(o)
+                            && (o.to_lowercase().contains("installed")
+                                || o.to_lowercase().contains("success"))
+                    })
+            })?;
+        let _ = self.shell(serial, &["pm", "enable", "--user", "0", &rec.package_name]);
+        Some(ActionResultRecord {
+            package_name: rec.package_name.clone(),
+            label: rec.label.clone(),
+            action: DebloatAction::RestoreExisting,
+            success: true,
+            raw_output: format!(
+                "Dipulihkan otomatis via install-existing (bypass blokir USB install): {}",
+                try_cmd.trim()
+            ),
+            is_system: true,
+            restored: true,
+            backup_apk_dir: rec.backup_apk_dir.clone(),
+            size_bytes: rec.size_bytes,
+        })
     }
 
     // ==================== TOOLS: CACHE, MEMORY & MEDIA CLEANERS ====================
@@ -2147,17 +2260,35 @@ impl AdbClient {
                 "[DRY RUN] adb shell am kill-all".into(),
             ));
         }
-        let out = self.shell(serial, &["am", "kill-all"])?;
+        let kill_res = self.shell(serial, &["am", "kill-all"]);
+        let mut msg = match kill_res {
+            Ok(ref out) if !pm_output_has_shell_exception(out) => {
+                if out.trim().is_empty() {
+                    "Background processes dibersihkan (am kill-all)".to_string()
+                } else {
+                    out.trim().to_string()
+                }
+            }
+            Ok(_) | Err(_) => {
+                // MIUI 12.5 / Android 11 OEM bug: `am kill-all` throws NullPointerException inside
+                // `ActivityManagerServiceInjector.modifyLowMemReportParameter`. Fall back safely!
+                let _ = self.shell_lossy(
+                    serial,
+                    &[
+                        "for p in $(pm list packages -3 2>/dev/null | cut -d: -f2 | head -n 40); do am kill \"$p\" >/dev/null 2>&1; done; am send-trim-memory --user 0 com.android.systemui MODERATE >/dev/null 2>&1; true",
+                    ],
+                );
+                "Background processes dibersihkan (mode aman fallback OEM)".to_string()
+            }
+        };
         std::thread::sleep(std::time::Duration::from_millis(450));
         let after = self
             .shell(serial, &["cat", "/proc/meminfo"])
             .map(|s| parse_proc_meminfo(&s))
             .unwrap_or_else(|_| before.clone());
-        let msg = if out.trim().is_empty() {
-            "Background processes dibersihkan (am kill-all)".to_string()
-        } else {
-            out.trim().to_string()
-        };
+        if msg.is_empty() {
+            msg = "Background processes dibersihkan".to_string();
+        }
         Ok((before, after, msg))
     }
 
@@ -3893,6 +4024,33 @@ pub fn pm_output_has_shell_exception(output: &str) -> bool {
     lower.contains("securityexception")
         || lower.contains("exception occurred while executing")
         || lower.contains("permission denial")
+        || lower.contains("nullpointerexception")
+}
+
+/// Reports whether `pm` rejected an unsupported flag (common on Android 5.x/6.x such as
+/// OPPO ColorOS 3.0 / Android 5.1.1 printing `Error: Unknown option: --user` or `usage: pm`
+/// while still exiting with status 0).
+pub fn pm_output_has_option_error(output: &str) -> bool {
+    let lower = output.trim().to_lowercase();
+    lower.contains("unknown option")
+        || lower.contains("usage: pm")
+        || lower.starts_with("error:")
+        || lower.contains("bad argument")
+}
+
+/// Formats `adb install` restore errors with actionable guidance for MIUI/HyperOS
+/// `INSTALL_FAILED_USER_RESTRICTED` ("Install via USB" toggle disabled in Developer Options).
+pub fn format_restore_install_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed
+        .to_lowercase()
+        .contains("install_failed_user_restricted")
+    {
+        return format!(
+            "Diblokir keamanan ROM (INSTALL_FAILED_USER_RESTRICTED): Aktifkan 'Install via USB' / 'Pasang lewat USB' di Opsi Pengembang HP Anda lalu coba Restore lagi. ({trimmed})"
+        );
+    }
+    trimmed.to_string()
 }
 
 /// Verifies that an `adb shell` command (`am force-stop`, `cmd appops set`,
@@ -3977,6 +4135,7 @@ pub fn should_fallback_to_disable(output: &str) -> bool {
         || lower.contains("only root can")
         || lower.contains("cannot uninstall system")
         || lower.contains("shell cannot change component state")
+        || lower.contains("new state: default")
 }
 
 #[cfg(test)]
@@ -4164,6 +4323,21 @@ Current Device Policy Manager state:
         assert!(should_fallback_to_disable(
             "java.lang.SecurityException: Shell cannot change component state for null to 3"
         ));
+        assert!(should_fallback_to_disable(
+            "Package com.heytap.market new state: default"
+        ));
+        assert!(pm_output_has_option_error(
+            "Error: Unknown option: --user\nusage: pm list packages"
+        ));
+        assert!(!pm_output_has_option_error(
+            "package:/system/app/Demo.apk=com.demo.app"
+        ));
+        assert!(
+            format_restore_install_error(
+                "Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]"
+            )
+            .contains("Install via USB")
+        );
         assert!(!should_fallback_to_disable("Success"));
         assert!(!should_fallback_to_disable("Failure [not installed for 0]"));
         assert!(shell_cmd_succeeded(&Ok(String::new())));

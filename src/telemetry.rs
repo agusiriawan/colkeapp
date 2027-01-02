@@ -687,16 +687,44 @@ pub fn install_panic_hook() {
 // ============================================================================
 
 /// Detects transient ADB USB/Wi-Fi cable disconnect errors (e.g. `adb.exe: device '<serial>' not found`,
-/// `device offline`, `no devices/emulators found`, or `protocol fault`) without falsely matching
-/// package/file "not found" errors.
+/// `device offline`, `no devices/emulators found`, `error: closed`, `ADB exit code Some(255)`,
+/// or `protocol fault`) without falsely matching package/file "not found" errors.
 pub fn is_adb_disconnect_error(err: &str) -> bool {
     let lower = err.to_lowercase();
     (lower.contains("device") && lower.contains("not found"))
         || lower.contains("device offline")
         || lower.contains("no devices/emulators found")
         || lower.contains("protocol fault")
+        || lower.contains("error: closed")
+        || lower.contains("adb exit code some(255)")
+        || lower.contains("-1073741510")
         || (lower.contains("transport") && lower.contains("closed"))
         || (lower.contains("adb") && lower.contains("closed"))
+}
+
+/// Detects ADB RSA unauthorized errors emitted when a phone hasn't accepted or revoked
+/// the USB Debugging RSA prompt (`adb.exe: device unauthorized. This adb server's $ADB_VENDOR_KEYS...`).
+pub fn is_adb_unauthorized_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("device unauthorized")
+        || lower.contains("adb_vendor_keys")
+        || (lower.contains("adb") && lower.contains("unauthorized"))
+}
+
+/// Detects transient host network drops (TCP reset / Windows os error 10054 / DNS / timeout)
+/// during update downloads so they are recorded as diagnostic info rather than app bugs.
+pub fn is_transient_network_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("os error 10054")
+        || lower.contains("forcibly closed")
+        || lower.contains("connection reset")
+        || lower.contains("connection aborted")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("dns")
+        || lower.contains("could not resolve")
 }
 
 /// Detects transient Android `package` binder service unavailability while a device is
@@ -1110,7 +1138,20 @@ mod tests {
         ));
         assert!(is_adb_disconnect_error("error: device offline"));
         assert!(is_adb_disconnect_error("error: no devices/emulators found"));
+        assert!(is_adb_disconnect_error("error: closed"));
+        assert!(is_adb_disconnect_error("ADB exit code Some(255)"));
+        assert!(is_adb_disconnect_error("ADB exit code Some(-1073741510)"));
         assert!(!is_adb_disconnect_error("Failure [not installed for 0]"));
+        assert!(is_adb_unauthorized_error(
+            "adb.exe: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set"
+        ));
+        assert!(!is_adb_unauthorized_error("Failure [-1000]"));
+        assert!(is_transient_network_error(
+            "Gagal mengunduh update dari GitHub: io: An existing connection was forcibly closed by the remote host. (os error 10054)"
+        ));
+        assert!(!is_transient_network_error(
+            "Nama file installer tidak valid."
+        ));
         assert!(!is_adb_disconnect_error(
             "java.lang.SecurityException: Shell does not have permission to access user 150"
         ));
